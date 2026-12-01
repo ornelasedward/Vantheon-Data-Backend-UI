@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory</title>
+<style>
+  :root { --bg:#0e1116; --panel:#161b22; --line:#2a313c; --text:#e6edf3; --muted:#8b949e;
+          --pass:#3fb950; --changes:#d29922; --human:#f85149; --run:#58a6ff; --merged:#a371f7; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:baseline; gap:16px; padding:16px 24px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; }
+  header .meta { color:var(--muted); font-size:12px; }
+  .counts { margin-left:auto; display:flex; gap:12px; font-size:12px; color:var(--muted); }
+  main { display:grid; grid-template-columns: minmax(360px, 1fr) 1.2fr; height: calc(100vh - 56px); }
+  #jobs { overflow:auto; border-right:1px solid var(--line); padding:12px; }
+  #detail { overflow:auto; padding:16px 20px; }
+  .job { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:10px; cursor:pointer; }
+  .job.sel { border-color:var(--run); }
+  .job .top { display:flex; gap:8px; align-items:center; }
+  .job .id { font-family: ui-monospace, monospace; font-size:12px; color:var(--muted); }
+  .job .req { margin:6px 0 10px; }
+  .pipe { display:flex; gap:4px; }
+  .pipe span { flex:1; text-align:center; font-size:11px; padding:3px 0; border-radius:4px; background:#21262d; color:var(--muted); }
+  .pipe span.done { background:#1f3b2a; color:var(--pass); }
+  .pipe span.now { background:#132c4a; color:var(--run); animation: pulse 1.6s infinite; }
+  .pipe span.stop { background:#3b1d1f; color:var(--human); }
+  @keyframes pulse { 50% { opacity:.55 } }
+  .chips { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
+  .chip { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+  .chip.PASS { color:var(--pass); border-color:#2e6b3b; }
+  .chip.CHANGES { color:var(--changes); border-color:#6b5a2e; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:4px; font-weight:600; }
+  .badge.merged { background:#2b1f45; color:var(--merged); }
+  .badge.needs-human { background:#3b1d1f; color:var(--human); }
+  .badge.running { background:#132c4a; color:var(--run); }
+  .badge.stalled { background:#3b2f14; color:var(--changes); }
+  .conf { margin-left:auto; font-family: ui-monospace, monospace; font-size:12px; }
+  h2 { font-size:16px; margin:0 0 4px; }
+  .muted { color:var(--muted); }
+  .files { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0; }
+  .files button { background:#21262d; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font-size:12px; cursor:pointer; }
+  .files button.on { border-color:var(--run); }
+  pre { white-space:pre-wrap; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; font-size:12.5px; }
+  img.shot { max-width:100%; border:1px solid var(--line); border-radius:8px; }
+  ol.log { padding-left:18px; color:var(--muted); font-family: ui-monospace, monospace; font-size:12px; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Factory</h1><span class="meta" id="meta">loading…</span>
+  <div class="counts" id="counts"></div>
+</header>
+<main>
+  <section id="jobs"></section>
+  <section id="detail"><div class="empty">Pick a job</div></section>
+</main>
+<script>
+const STAGES = ['plan', 'build', 'review', 'gate', 'merged'];
+const STALL_MS = 15 * 60 * 1000;
+let jobs = [], selected = null, openFile = null;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const isStalled = (j) => !['merged', 'needs-human'].includes(j.stage) && j.updated && Date.now() - Date.parse(j.updated) > STALL_MS;
+
+function pipe(j) {
+  const at = STAGES.indexOf(j.stage);
+  return STAGES.map((s, i) => {
+    let cls = '';
+    if (j.stage === 'merged' || i < at) cls = 'done';
+    else if (i === at) cls = 'now';
+    if (j.stage === 'needs-human' && s === 'merged') cls = 'stop';
+    const label = s === 'review' && j.round ? `review r${j.round}` : s;
+    return `<span class="${cls}">${esc(s === 'merged' && j.stage === 'needs-human' ? 'human' : label)}</span>`;
+  }).join('');
+}
+
+function badge(j) {
+  if (j.stage === 'merged') return '<span class="badge merged">merged</span>';
+  if (j.stage === 'needs-human') return '<span class="badge needs-human">needs human</span>';
+  if (isStalled(j)) return '<span class="badge stalled">stalled</span>';
+  return '<span class="badge running">running</span>';
+}
+
+function card(j) {
+  const chips = Object.entries(j.reviews || {}).map(([k, v]) => `<span class="chip ${esc(v)}">${esc(k)} ${esc(v)}</span>`).join('');
+  const conf = j.confidence ?? (j.decision?.confidence?.match(/\d+/)?.[0]);
+  return `<div class="job ${j.id === selected ? 'sel' : ''}" data-id="${esc(j.id)}">
+    <div class="top"><span class="id">${esc(j.id)}</span>${badge(j)}${conf != null ? `<span class="conf">conf ${esc(conf)}</span>` : ''}</div>
+    <div class="req">${esc(j.request || j.feature || '')}</div>
+    <div class="pipe">${pipe(j)}</div>
+    <div class="chips">${chips}${j.blueprint ? `<span class="chip">bp ${esc(j.blueprint)}</span>` : ''}</div>
+  </div>`;
+}
+
+async function showFile(j, f) {
+  openFile = f;
+  const box = document.getElementById('file');
+  if (!box) return;
+  if (f.endsWith('.png')) { box.innerHTML = `<img class="shot" src="/jobs/${encodeURIComponent(j.id)}/${f.split('/').map(encodeURIComponent).join('/')}">`; return; }
+  const res = await fetch(`/jobs/${encodeURIComponent(j.id)}/${f.split('/').map(encodeURIComponent).join('/')}`, { cache: 'no-store' });
+  box.innerHTML = `<pre>${esc(await res.text())}</pre>`;
+  document.querySelectorAll('.files button').forEach((b) => b.classList.toggle('on', b.dataset.f === f));
+}
+
+function renderDetail() {
+  const j = jobs.find((x) => x.id === selected);
+  const el = document.getElementById('detail');
+  if (!j) { el.innerHTML = '<div class="empty">Pick a job</div>'; return; }
+  const files = (j.files || []).filter((f) => f !== 'job.json');
+  const order = ['request.md', 'plan.md', 'build.md', 'decision.md'];
+  files.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b));
+  const log = (j.log || []).slice(-12).map((l) => `<li>${esc(l)}</li>`).join('');
+  el.innerHTML = `<h2>${esc(j.request || j.id)}</h2>
+    <div class="muted">${esc(j.id)} · ${esc(j.branch || '')} · profile ${esc(j.profile || '?')} · resumes ${esc(j.resumes ?? 0)}</div>
+    ${j.decision ? `<p><b>${esc(j.decision.verdict)}</b> <span class="muted">${esc(j.decision.confidence || '')}</span></p>` : ''}
+    ${log ? `<ol class="log">${log}</ol>` : ''}
+    <div class="files">${files.map((f) => `<button data-f="${esc(f)}">${esc(f)}</button>`).join('')}</div>
+    <div id="file"></div>`;
+  el.querySelectorAll('.files button').forEach((b) => b.onclick = () => showFile(j, b.dataset.f));
+  const pick = files.includes(openFile) ? openFile : (files.includes('decision.md') ? 'decision.md' : files.includes('plan.md') ? 'plan.md' : files[0]);
+  if (pick) showFile(j, pick);
+}
+
+function render() {
+  const list = document.getElementById('jobs');
+  list.innerHTML = jobs.length ? jobs.map(card).join('') : '<div class="empty">No jobs yet. Run <code>/factory &lt;feature&gt;</code>.</div>';
+  list.querySelectorAll('.job').forEach((n) => n.onclick = () => { selected = n.dataset.id; openFile = null; render(); renderDetail(); });
+  const c = (f) => jobs.filter(f).length;
+  document.getElementById('counts').innerHTML =
+    `<span>running ${c((j) => !['merged','needs-human'].includes(j.stage))}</span><span>needs human ${c((j) => j.stage === 'needs-human')}</span><span>merged ${c((j) => j.stage === 'merged')}</span>`;
+  document.getElementById('meta').textContent = `updated ${new Date().toLocaleTimeString()}`;
+}
+
+let lastJson = '';
+async function tick() {
+  try {
+    const text = await (await fetch('/api/jobs', { cache: 'no-store' })).text();
+    if (text !== lastJson) {
+      lastJson = text; jobs = JSON.parse(text);
+      if (!selected && jobs[0]) selected = jobs[0].id;
+      render(); renderDetail();
+    } else render();
+  } catch { document.getElementById('meta').textContent = 'dashboard server not reachable'; }
+}
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>
