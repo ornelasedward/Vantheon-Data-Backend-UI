@@ -1,6 +1,6 @@
-# Market Chat (practice repo)
+# Market Chat (demo app)
 
-A small stand-in for an agent-first trading app, used to rehearse the factory.
+A small stand-in for an agent-first trading app, used to try out the factory.
 Next.js App Router, TypeScript, Tailwind v4, Zod, Vitest. The "agent" in `lib/agent.ts`
 is a stub that answers from `lib/market.ts` fixtures; no API keys are needed.
 
