@@ -36,18 +36,32 @@ function cardOf(reply: AgentReply) {
   return null;
 }
 
-function toMessage(row: MessageRow): ChatMessage {
+type Log = { warn(obj: object, msg: string): void };
+
+// The card is best effort on read: one that no longer parses is dropped (and logged), never fails the chat.
+function toMessage(row: MessageRow, log?: Log): ChatMessage {
   const message: ChatMessage = { id: row.id, role: row.role, text: row.text, createdAt: row.created_at };
-  if (row.card_type === 'view') {
-    const view = SymbolView.parse(JSON.parse(row.card_json!));
-    return { ...message, quote: view.quote, view };
+  if (row.card_type === null) return message;
+  let json: unknown;
+  try {
+    json = JSON.parse(row.card_json!);
+  } catch {
+    json = undefined;
   }
-  if (row.card_type === 'quote') return { ...message, quote: Quote.parse(JSON.parse(row.card_json!)) };
+  if (row.card_type === 'view') {
+    const view = SymbolView.safeParse(json);
+    if (view.success) return { ...message, quote: view.data.quote, view: view.data };
+  } else {
+    const quote = Quote.safeParse(json);
+    if (quote.success) return { ...message, quote: quote.data };
+  }
+  // Ids only: card_json and text are private.
+  log?.warn({ messageId: row.id, cardType: row.card_type }, 'conversation: stored card unreadable, sent without it');
   return message;
 }
 
 // Chat history in SQLite. Private data: never cached. No repository layer; SQL with ? parameters only.
-export function createConversationsService(db: DatabaseSync, now: () => Date) {
+export function createConversationsService(db: DatabaseSync, now: () => Date, log?: Log) {
   const liveConversation = (id: string) =>
     db.prepare('SELECT id, created_at, updated_at FROM conversations WHERE id = ? AND deleted_at IS NULL').get(id) as
       | { id: string; created_at: string; updated_at: string }
@@ -108,7 +122,7 @@ export function createConversationsService(db: DatabaseSync, now: () => Date) {
         id: conversation.id,
         createdAt: conversation.created_at,
         updatedAt: conversation.updated_at,
-        messages: rows.map(toMessage),
+        messages: rows.map((row) => toMessage(row, log)),
       };
     },
 

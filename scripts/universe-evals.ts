@@ -29,7 +29,7 @@ const assets = createAlpacaAssetsProvider({ keyId, secretKey, baseUrl: config.AL
 const store = new MemoryCacheStore();
 const universe = createUniverseService(assets, store, { warn: (obj, msg) => console.warn(msg, obj) });
 const provider = createRouterProvider(createAlpacaProvider({ keyId, secretKey, nameOf: universe.nameOf }));
-const chat = createChatService(createSymbolsService(provider, store), universe);
+const chat = createChatService(createSymbolsService(provider, store), universe, { fixtureMode: false });
 
 // Expected symbol, 'unknown:<token>', or null.
 const CASES: [string, string | null][] = [
