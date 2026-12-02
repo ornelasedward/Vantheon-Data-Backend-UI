@@ -12,6 +12,8 @@ export const Config = z.object({
   // Alpaca market data keys; without both the API serves fixtures.
   ALPACA_API_KEY_ID: optionalSecret,
   ALPACA_API_SECRET_KEY: optionalSecret,
+  // SQLite file; ':memory:' in tests. Relative paths resolve from the repo root.
+  DATABASE_PATH: z.string().default('services/api/data/market-chat.db'),
 });
 export type Config = z.infer<typeof Config>;
 
