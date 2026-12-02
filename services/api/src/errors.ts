@@ -10,8 +10,16 @@ export class ApiError extends Error {
   }
 }
 
-// Thrown by a provider when its upstream fails; services map it to 502 <PROVIDER>_UPSTREAM.
-export class UpstreamError extends Error {}
+// Thrown by a provider when its upstream fails; services map it to 502 <PROVIDER>_UPSTREAM,
+// named by `provider` when set (the one that failed) or else by the service's provider.
+export class UpstreamError extends Error {
+  constructor(
+    message: string,
+    public provider?: string,
+  ) {
+    super(message);
+  }
+}
 
 // Every non-2xx body is { code, message } (+ traceId on 500). No stack traces.
 export function registerErrorHandler(app: FastifyInstance): void {

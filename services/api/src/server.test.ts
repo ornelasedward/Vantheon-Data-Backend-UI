@@ -9,11 +9,11 @@ import { buildApp } from './server';
 const config = { API_PORT: 0, CORS_ORIGIN: 'http://localhost:3000' };
 
 // Fixture provider with call counting and a switchable failure.
-function fakeProvider() {
+function fakeProvider(name = 'fixture') {
   const fake = {
     calls: 0,
     fail: null as Error | null,
-    name: 'fixture',
+    name,
     async getSymbolView(symbol, range) {
       fake.calls++;
       if (fake.fail) throw fake.fail;
@@ -171,6 +171,39 @@ describe('symbol cache and provider failures', () => {
     const res = await (await app({ provider })).inject('/api/symbols/NVDA');
     expect(res.statusCode).toBe(502);
     expectErrorBody(res.json(), 'FIXTURE_UPSTREAM');
+  });
+  it('names the failing provider in the 502 code: ALPACA_UPSTREAM', async () => {
+    const provider = fakeProvider('alpaca');
+    provider.fail = new UpstreamError('alpaca down', 'alpaca');
+    const res = await (await app({ provider })).inject('/api/symbols/NVDA');
+    expect(res.statusCode).toBe(502);
+    expectErrorBody(res.json(), 'ALPACA_UPSTREAM');
+  });
+  it('serves the last-good view with stale: true when the Alpaca provider fails', async () => {
+    let now = 0;
+    const provider = fakeProvider('alpaca');
+    const a = await app({ provider, store: new MemoryCacheStore(() => now) });
+    expect((await a.inject('/api/symbols/NVDA')).statusCode).toBe(200);
+    now = 5_000;
+    provider.fail = new UpstreamError('alpaca down', 'alpaca');
+    const res = await a.inject('/api/symbols/NVDA');
+    expect(res.statusCode).toBe(200);
+    expect(SymbolView.parse(res.json()).stale).toBe(true);
+  });
+  it('chat builds its card through the symbols service, sharing its cache', async () => {
+    const provider = fakeProvider();
+    const a = await app({ provider });
+    await a.inject('/api/symbols/NVDA');
+    const res = await a.inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' } });
+    expect(SymbolView.parse(res.json().view).quote.symbol).toBe('NVDA');
+    expect(provider.calls).toBe(1);
+  });
+  it('chat falls back to the fixture view when the provider fails with no last-good', async () => {
+    const provider = fakeProvider('alpaca');
+    provider.fail = new UpstreamError('alpaca down', 'alpaca');
+    const res = await (await app({ provider })).inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().view.quote.source).toBe('fixture');
   });
   it('returns 500 INTERNAL with a traceId for a plain bug', async () => {
     const provider = fakeProvider();
