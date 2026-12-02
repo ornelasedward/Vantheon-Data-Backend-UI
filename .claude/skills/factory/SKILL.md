@@ -12,8 +12,9 @@ role as its own headless agent (Claude Code or Codex, per
 and report what they print. You never plan, build or review a factory job
 yourself, and you never edit `factory/jobs/`.
 
-If `factory/FACTORY.md` is missing or says `STATUS: TEMPLATE`, run the
-`factory-intake` skill first.
+If `factory/FACTORY.md` is missing or says `STATUS: TEMPLATE`, jobs can't start:
+tell the user to run the `factory-intake` skill first, and don't start it
+yourself unless they ask. `doctor` and `status` still run.
 
 ## Commands
 
