@@ -12,6 +12,7 @@ const config = {
   CORS_ORIGIN: 'http://localhost:3000',
   DATABASE_PATH: ':memory:',
   RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
+  TRUST_PROXY: false,
   CACHE_MAX_ENTRIES: 2000,
   LAST_GOOD_MAX_ENTRIES: 2000,
 };
