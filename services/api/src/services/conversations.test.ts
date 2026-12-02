@@ -11,7 +11,9 @@ const NOW = new Date('2026-12-01T15:00:00.000Z');
 function setup() {
   const db = openDatabase(':memory:');
   migrate(db);
-  return { db, service: createConversationsService(db, () => NOW) };
+  const warnings: { obj: object; msg: string }[] = [];
+  const log = { warn: (obj: object, msg: string) => void warnings.push({ obj, msg }) };
+  return { db, warnings, service: createConversationsService(db, () => NOW, log) };
 }
 
 function expectNotFound(fn: () => unknown) {
@@ -72,6 +74,35 @@ describe('conversations service', () => {
     const agent = service.get(conversationId).messages[1];
     expect(agent.view).toEqual(old);
     expect(agent.view?.prevClose).toBeUndefined();
+  });
+
+  it('returns every message when one stored card no longer parses', () => {
+    const { db, warnings, service } = setup();
+    const nvda = reply('how is NVDA doing?');
+    const { conversationId, messageId } = service.append(undefined, 'how is NVDA doing?', nvda);
+    service.append(conversationId, 'and TSLA?', reply('and TSLA?'));
+    const { summary: _, ...broken } = nvda.view!;
+    db.prepare('UPDATE messages SET card_json = ? WHERE id = ?').run(JSON.stringify(broken), messageId);
+
+    const conversation = Conversation.parse(service.get(conversationId));
+    expect(conversation.messages).toHaveLength(4);
+    const agent = conversation.messages[1];
+    expect(agent).toEqual({ id: messageId, role: 'agent', text: nvda.text, createdAt: NOW.toISOString() });
+    expect(conversation.messages[3].view?.quote.symbol).toBe('TSLA');
+    expect(warnings).toEqual([{ obj: { messageId, cardType: 'view' }, msg: expect.any(String) }]);
+  });
+
+  it('drops a stored card that is not JSON, or a quote card that no longer parses', () => {
+    const { db, warnings, service } = setup();
+    const { conversationId, messageId } = service.append(undefined, 'how is NVDA doing?', reply('how is NVDA doing?'));
+    db.prepare("UPDATE messages SET card_json = 'not json' WHERE id = ?").run(messageId);
+    expect(service.get(conversationId).messages[1].view).toBeUndefined();
+    db.prepare("UPDATE messages SET card_type = 'quote', card_json = '{}' WHERE id = ?").run(messageId);
+    expect(service.get(conversationId).messages[1].quote).toBeUndefined();
+    expect(warnings.map((w) => w.obj)).toEqual([
+      { messageId, cardType: 'view' },
+      { messageId, cardType: 'quote' },
+    ]);
   });
 
   it('soft-deleted conversation disappears', () => {

@@ -181,8 +181,12 @@ export async function buildApp(
   });
   app.addHook('onClose', async () => live.close());
   await app.register(marketHubRoutes, { prefix: '/hubs', live, corsOrigin: config.CORS_ORIGIN });
-  const conversations = createConversationsService(db, now);
-  await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols, universe), conversations });
+  const conversations = createConversationsService(db, now, app.log);
+  await app.register(chatRoutes, {
+    prefix: '/api/chat',
+    service: createChatService(symbols, universe, { fixtureMode: provider.name === fixtureProvider.name }),
+    conversations,
+  });
   await app.register(conversationRoutes, { prefix: '/api/conversations', service: conversations });
   await app.register(watchlistRoutes, {
     prefix: '/api/watchlists',

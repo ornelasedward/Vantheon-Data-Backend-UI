@@ -8,7 +8,8 @@ export type ChatService = ReturnType<typeof createChatService>;
 
 // The universe picks the symbol from the message; the card comes from the symbols service (same provider
 // and cache). Replies are not cached.
-export function createChatService(symbols: SymbolsService, universe: UniverseService) {
+// `fixtureMode`: the provider is the fixture provider (no Alpaca keys), so a fixture card is the real answer.
+export function createChatService(symbols: SymbolsService, universe: UniverseService, opts: { fixtureMode: boolean }) {
   return {
     async reply(message: string): Promise<AgentReply> {
       const found = await universe.resolve(message);
@@ -20,9 +21,10 @@ export function createChatService(symbols: SymbolsService, universe: UniverseSer
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
         if (err.status === 404) return { text: notFoundText(found.symbol) };
-        // Provider down with no last-good: the fixture view is the last resort, for the five fixtures only.
-        const base = reply(found.symbol);
-        return base.view ? base : { text: `I couldn't load ${found.name} right now.` };
+        // Provider down with no last-good: in fixture mode the fixture view (five fixtures only); with keys,
+        // an honest text with no card, never fixture prices passed off as live.
+        const base = opts.fixtureMode ? reply(found.symbol) : undefined;
+        return base?.view ? base : { text: `I couldn't load ${found.symbol} right now.` };
       }
       return { text: describeQuote(view.quote), quote: view.quote, view };
     },

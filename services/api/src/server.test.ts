@@ -223,6 +223,24 @@ describe('conversations', () => {
     expect(conversation.messages[1].view).toEqual(first.json().view);
     expect(conversation.messages[3].view?.quote.symbol).toBe('TSLA');
   });
+  it('GET /api/conversations/:id answers 200 with a corrupted card', async () => {
+    const db = openDatabase(':memory:');
+    const { lines, logStream } = logCapture();
+    const a = await app({ db, logStream });
+    const first = (await chat(a, { message: 'how is NVDA doing?' })).json();
+    await chat(a, { message: 'and TSLA?', conversationId: first.conversationId });
+    db.prepare("UPDATE messages SET card_json = json_remove(card_json, '$.summary') WHERE id = ?").run(first.messageId);
+
+    const res = await a.inject(`/api/conversations/${first.conversationId}`);
+    expect(res.statusCode).toBe(200);
+    const conversation = Conversation.parse(res.json());
+    expect(conversation.messages).toHaveLength(4);
+    expect(conversation.messages[1]).toMatchObject({ id: first.messageId, text: first.text });
+    expect(conversation.messages[1].view).toBeUndefined();
+    expect(conversation.messages[1].quote).toBeUndefined();
+    expect(conversation.messages[3].view?.quote.symbol).toBe('TSLA');
+    expect(atLevel(lines, WARN)).toEqual([expect.objectContaining({ messageId: first.messageId, cardType: 'view' })]);
+  });
   it('POST with an unknown conversationId is 404 CONVERSATION_NOT_FOUND', async () => {
     const res = await chat(await app(), { message: 'hi', conversationId: '00000000-0000-4000-8000-000000000000' });
     expect(res.statusCode).toBe(404);
@@ -508,9 +526,24 @@ describe('symbol cache and provider failures', () => {
     expect(SymbolView.parse(res.json().view).quote.symbol).toBe('NVDA');
     expect(provider.calls).toEqual({ snapshot: 1, bars: 2 });
   });
-  it('chat falls back to the fixture view when the provider fails with no last-good', async () => {
+  it('chat says it couldn\'t load the symbol when the provider fails with keys configured', async () => {
     const provider = fakeProvider('alpaca');
     provider.fail = new UpstreamError('alpaca down', 'alpaca');
+    const a = await app({ provider });
+    const res = await a.inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' } });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.text).toBe("I couldn't load NVDA right now.");
+    expect(body.view).toBeUndefined();
+    expect(body.quote).toBeUndefined();
+    const saved = Conversation.parse((await a.inject(`/api/conversations/${body.conversationId}`)).json());
+    expect(saved.messages[1]).toMatchObject({ role: 'agent', text: "I couldn't load NVDA right now." });
+    expect(saved.messages[1].view).toBeUndefined();
+    expect(saved.messages[1].quote).toBeUndefined();
+  });
+  it('chat keeps the fixture view in fixture mode when the provider fails', async () => {
+    const provider = fakeProvider();
+    provider.fail = new UpstreamError('fixture down');
     const res = await (await app({ provider })).inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' } });
     expect(res.statusCode).toBe(200);
     expect(res.json().view.quote.source).toBe('fixture');
