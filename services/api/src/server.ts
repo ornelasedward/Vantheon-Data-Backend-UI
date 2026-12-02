@@ -20,11 +20,13 @@ import { chatRoutes } from './routes/chat';
 import { conversationRoutes } from './routes/conversations';
 import { marketHubRoutes } from './routes/market-hub';
 import { symbolRoutes } from './routes/symbols';
+import { watchlistRoutes } from './routes/watchlists';
 import { createChatService } from './services/chat';
 import { createConversationsService } from './services/conversations';
 import { createLiveService } from './services/live';
 import { createDailyBarsService } from './services/daily-bars';
 import { createSymbolsService } from './services/symbols';
+import { createWatchlistsService } from './services/watchlists';
 import { createUniverseService } from './services/universe';
 
 type UpstreamCounter = ReturnType<typeof createUpstreamCounter>;
@@ -117,7 +119,7 @@ export async function buildApp(
   if (!deps.db) app.addHook('onClose', async () => db.close());
   try {
     const { total } = migrate(db);
-    checkSchema(db, ['conversations', 'messages', 'daily_bars', 'daily_bar_spans', 'schema_migrations']);
+    checkSchema(db, ['conversations', 'messages', 'daily_bars', 'daily_bar_spans', 'watchlists', 'watchlist_items', 'schema_migrations']);
     app.log.info(`database: ${deps.db ? 'injected' : resolveDatabasePath(config.DATABASE_PATH)} (${total} migrations)`);
   } catch (err) {
     await app.close();
@@ -126,7 +128,7 @@ export async function buildApp(
 
   await app.register(cors, { origin: config.CORS_ORIGIN, credentials: false });
   registerErrorHandler(app);
-  // Off by default; routes opt in with config.rateLimit (only /api/symbols/* today).
+  // Off by default; routes opt in with config.rateLimit (/api/symbols/* and /api/watchlists/*).
   await app.register(rateLimit, { global: false });
   // Browser messages are tiny ({ action, symbol }); anything over 1 KB closes the socket.
   await app.register(websocket, { options: { maxPayload: 1024 } });
@@ -176,6 +178,12 @@ export async function buildApp(
   const conversations = createConversationsService(db, now);
   await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols, universe), conversations });
   await app.register(conversationRoutes, { prefix: '/api/conversations', service: conversations });
+  await app.register(watchlistRoutes, {
+    prefix: '/api/watchlists',
+    service: createWatchlistsService(db, symbols, app.log),
+    rateLimitPerMinute: config.RATE_LIMIT_SYMBOLS_PER_MINUTE,
+    trustProxy: config.TRUST_PROXY,
+  });
 
   return app;
 }

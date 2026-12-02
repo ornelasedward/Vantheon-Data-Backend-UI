@@ -23,6 +23,8 @@ export const FIXTURES: Record<string, Omit<Quote, 'asOf' | 'source' | 'delayed'>
   AAPL: { symbol: 'AAPL', name: 'Apple Inc.', assetClass: 'equity', price: 241.12, changePct24h: 0.84 },
   NVDA: { symbol: 'NVDA', name: 'NVIDIA Corp.', assetClass: 'equity', price: 182.4, changePct24h: -1.92 },
   TSLA: { symbol: 'TSLA', name: 'Tesla Inc.', assetClass: 'equity', price: 402.77, changePct24h: 3.15 },
+  MSFT: { symbol: 'MSFT', name: 'Microsoft Corp.', assetClass: 'equity', price: 478.53, changePct24h: 0.36 },
+  AMZN: { symbol: 'AMZN', name: 'Amazon.com Inc.', assetClass: 'equity', price: 229.84, changePct24h: -0.72 },
   BTC: { symbol: 'BTC', name: 'Bitcoin', assetClass: 'crypto', price: 94210.5, changePct24h: -0.41 },
   ETH: { symbol: 'ETH', name: 'Ethereum', assetClass: 'crypto', price: 3188.02, changePct24h: 1.27 },
 };

@@ -19,8 +19,8 @@ const config = {
   ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex',
   ALPACA_STREAM_MAX_SYMBOLS: 30,
 };
-const FILES = ['20261201_create_conversations_and_messages.sql', '20261202_create_daily_bars.sql'];
-const TABLES = ['conversations', 'messages', 'daily_bars', 'daily_bar_spans', 'schema_migrations'];
+const FILES = ['20261201_create_conversations_and_messages.sql', '20261202_create_daily_bars.sql', '20261203_create_watchlists.sql'];
+const TABLES = ['conversations', 'messages', 'daily_bars', 'daily_bar_spans', 'watchlists', 'watchlist_items', 'schema_migrations'];
 const sqlOf = (file: string) => readFileSync(fileURLToPath(new URL(`../../migrations/${file}`, import.meta.url)), 'utf8');
 
 const tmpDirs: string[] = [];
@@ -31,8 +31,8 @@ afterEach(() => {
 describe('migrate', () => {
   it('applies every migration twice without error', () => {
     const db = openDatabase(':memory:');
-    expect(migrate(db)).toEqual({ applied: FILES, total: 2 });
-    expect(migrate(db)).toEqual({ applied: [], total: 2 });
+    expect(migrate(db)).toEqual({ applied: FILES, total: 3 });
+    expect(migrate(db)).toEqual({ applied: [], total: 3 });
     expect(db.prepare('SELECT name FROM schema_migrations ORDER BY name').all().map((r) => r.name)).toEqual(FILES);
 
     // Each file itself is idempotent, not only the runner.
@@ -41,7 +41,18 @@ describe('migrate', () => {
       raw.exec(sqlOf(file));
       raw.exec(sqlOf(file));
     }
-    checkSchema(raw, ['conversations', 'messages', 'daily_bars', 'daily_bar_spans']);
+    checkSchema(raw, ['conversations', 'messages', 'daily_bars', 'daily_bar_spans', 'watchlists', 'watchlist_items']);
+    // The seed inserts its rows once, however often the file runs.
+    for (const conn of [db, raw]) {
+      expect(conn.prepare('SELECT COUNT(*) AS n FROM watchlists').get()).toEqual({ n: 1 });
+      expect(conn.prepare('SELECT symbol FROM watchlist_items ORDER BY position').all().map((r) => r.symbol)).toEqual([
+        'NVDA',
+        'AAPL',
+        'TSLA',
+        'MSFT',
+        'AMZN',
+      ]);
+    }
   });
 
   it('startup check fails clearly when a table is missing', async () => {
@@ -57,7 +68,7 @@ describe('migrate', () => {
     // A database with only the first migration applied, as before this one existed.
     const db = openDatabase(':memory:');
     db.exec(sqlOf(FILES[0]));
-    expect(() => checkSchema(db, TABLES)).toThrow('database: missing table(s) daily_bars, daily_bar_spans, schema_migrations');
+    expect(() => checkSchema(db, TABLES)).toThrow('database: missing table(s) daily_bars, daily_bar_spans, watchlists, watchlist_items, schema_migrations');
     expect(() => checkSchema(db, ['conversations', 'messages', 'daily_bars'])).toThrow('database: missing table(s) daily_bars');
   });
 

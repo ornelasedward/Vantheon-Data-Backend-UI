@@ -7,6 +7,7 @@ import { SymbolCard } from '@/components/symbol-card';
 import { apiGet, apiPost } from '@/lib/api/client';
 import type { AgentReply } from '@/lib/agent';
 import type { Conversation } from '@/lib/conversation';
+import { CHAT_ID, CHAT_SCROLL_KEY } from '@/lib/symbol-screen';
 
 type Message = { role: 'user' | 'agent'; text: string; quote?: AgentReply['quote']; view?: AgentReply['view'] };
 type ChatResponse = AgentReply & { conversationId: string; messageId: string };
@@ -21,19 +22,34 @@ export default function ChatPage() {
   const [busy, setBusy] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
+  // Where the list was when a card opened the symbol screen; restored once if this page mounts again.
+  const savedScroll = useRef<number | null>(null);
 
   // Reload the saved conversation. The greeting shows until it arrives; a 404 forgets the id,
   // any other failure keeps it for next time.
   useEffect(() => {
+    const saved = sessionStorage.getItem(CHAT_SCROLL_KEY);
+    if (saved !== null) {
+      sessionStorage.removeItem(CHAT_SCROLL_KEY);
+      savedScroll.current = Number(saved);
+    }
     const id = localStorage.getItem(CONVERSATION_KEY);
-    if (!id) return;
+    if (!id) {
+      savedScroll.current = null;
+      return;
+    }
     setConversationId(id);
     const controller = new AbortController();
     apiGet<Conversation>(`/api/conversations/${id}`, { signal: controller.signal }).then(({ data, status }) => {
       if (data) {
         // Keep anything sent while the reload was in flight.
         setMessages((m) => (m.length === 1 ? [GREETING, ...data.messages] : m));
-      } else if (status === 404) {
+        return;
+      }
+      if (controller.signal.aborted) return;
+      // Nothing to restore the position in.
+      savedScroll.current = null;
+      if (status === 404) {
         localStorage.removeItem(CONVERSATION_KEY);
         setConversationId(null);
       }
@@ -42,10 +58,21 @@ export default function ChatPage() {
   }, []);
 
   // Keep the newest message in view: after a reply, while thinking, and after a reload restores the list.
+  // Coming back from the symbol screen, the saved position wins once the reloaded messages are in.
   useEffect(() => {
     const list = listRef.current;
-    if (list) list.scrollTop = list.scrollHeight;
+    if (!list) return;
+    if (savedScroll.current !== null && messages.length > 1) {
+      list.scrollTop = savedScroll.current;
+      savedScroll.current = null;
+      return;
+    }
+    if (savedScroll.current === null) list.scrollTop = list.scrollHeight;
   }, [messages, busy]);
+
+  function saveScroll() {
+    if (listRef.current) sessionStorage.setItem(CHAT_SCROLL_KEY, String(listRef.current.scrollTop));
+  }
 
   function remember(id: string | null) {
     if (id) localStorage.setItem(CONVERSATION_KEY, id);
@@ -76,7 +103,7 @@ export default function ChatPage() {
   }
 
   return (
-    <main className="mx-auto flex h-dvh max-w-md flex-col">
+    <main id={CHAT_ID} className="mx-auto flex h-dvh max-w-md flex-col">
       <header className="flex items-center gap-2 border-b border-line px-4 py-3 font-semibold">
         <LogoMark className="size-5 text-accent" />
         Market Chat
@@ -86,7 +113,7 @@ export default function ChatPage() {
           <li key={i} className={m.role === 'user' ? 'flex justify-end' : ''}>
             <div className={`max-w-[85%] rounded-2xl px-3 py-2 ${m.role === 'user' ? 'bg-accent text-white' : 'bg-panel'}`}>
               {m.text}
-              {m.view ? <SymbolCard view={m.view} /> : m.quote && <QuoteCard quote={m.quote} />}
+              {m.view ? <SymbolCard view={m.view} onOpen={saveScroll} /> : m.quote && <QuoteCard quote={m.quote} />}
             </div>
           </li>
         ))}
