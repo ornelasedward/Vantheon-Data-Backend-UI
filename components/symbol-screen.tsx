@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LogoMark } from '@/components/logo-mark';
 import { PriceChart } from '@/components/price-chart';
 import { Watchlist } from '@/components/watchlist';
@@ -9,7 +9,7 @@ import { apiGet } from '@/lib/api/client';
 import { money } from '@/lib/format';
 import { hostBridge } from '@/lib/host-bridge';
 import { useLiveQuote } from '@/lib/live/use-live-quote';
-import { CHAT_SCROLL_KEY, liveSeries, OPENED_FROM_CHAT_KEY, SYMBOL_PATTERN, todayChange } from '@/lib/symbol-screen';
+import { CHAT_ID, CHAT_SCROLL_KEY, liveSeries, OPENED_FROM_CHAT_KEY, SYMBOL_PATTERN, todayChange } from '@/lib/symbol-screen';
 import { formatStat, type SymbolView } from '@/lib/symbol-view';
 
 // The LIVE chart starts from this many of the latest 1D closes, then adds hub ticks.
@@ -146,6 +146,21 @@ function SymbolSection({ symbol, onBack }: { symbol: string; onBack: () => void 
 export function SymbolScreen({ symbol: initial, mode }: { symbol: string; mode: 'sheet' | 'page' }) {
   const router = useRouter();
   const [symbol, setSymbol] = useState(initial);
+  const backRef = useRef<HTMLButtonElement>(null);
+
+  // As a sheet: focus moves into it and the chat underneath leaves the tab order and the accessibility
+  // tree; on close the chat comes back and focus returns to the control that opened the sheet.
+  useEffect(() => {
+    if (mode !== 'sheet') return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const chat = document.getElementById(CHAT_ID);
+    backRef.current?.focus();
+    chat?.setAttribute('inert', '');
+    return () => {
+      chat?.removeAttribute('inert');
+      opener?.focus({ preventScroll: true });
+    };
+  }, [mode]);
 
   // Native host first; then back through history to the chat that opened us; else to the chat.
   function back() {
@@ -170,7 +185,7 @@ export function SymbolScreen({ symbol: initial, mode }: { symbol: string; mode: 
   return (
     <div className="mx-auto w-full max-w-md px-4 pb-10 md:max-w-5xl">
       <header className="sticky top-0 z-10 flex items-center justify-between bg-surface py-3">
-        <button onClick={back} aria-label="Back to chat" className="-ml-2 flex items-center gap-1 rounded-full px-2 py-2 text-sm font-medium">
+        <button ref={backRef} onClick={back} aria-label="Back to chat" className="-ml-2 flex items-center gap-1 rounded-full px-2 py-2 text-sm font-medium">
           <span aria-hidden className="text-xl leading-none">
             ‹
           </span>

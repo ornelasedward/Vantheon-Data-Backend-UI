@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { apiGet } from '@/lib/api/client';
 import { Range, type Candle } from '@/lib/candles';
 import { mergeBar } from '@/lib/live/live-quote';
+import { trendUp } from '@/lib/symbol-screen';
 
 const W = 300;
 const H = 100;
@@ -81,7 +82,9 @@ export function PriceChart({
   const shownBars = range === '1D' && liveBar ? mergeBar(bars, liveBar) : bars;
   const closes = onLive ? live : shownBars.map((b) => b.c);
   const y = yScale([...closes, ...(baseline === undefined ? [] : [baseline])]);
-  const up = onLive ? closes.length > 0 && closes.at(-1)! >= closes[0] : shownBars.length > 0 && shownBars.at(-1)!.c >= shownBars[0].o;
+  // On 1D the trend is today's move from the previous close, matching the change shown beside the chart.
+  const first = onLive ? closes[0] : shownBars[0]?.o;
+  const up = closes.length > 0 && trendUp(first, closes.at(-1)!, baseline);
   const full = variant === 'full';
   const height = full ? 'h-48' : 'h-24';
   // The dot is an HTML element at the point's % position, so the stretched SVG doesn't squash it.
