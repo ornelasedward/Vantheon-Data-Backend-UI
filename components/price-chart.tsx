@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import { apiGet } from '@/lib/api/client';
 import { Range, type Candle } from '@/lib/candles';
 
 const W = 300;
@@ -26,18 +27,15 @@ export function PriceChart({ symbol, range: initialRange, bars: initialBars }: {
     const id = ++latest.current;
     setPending(next);
     setFailed(null);
-    try {
-      const res = await fetch(`/api/symbols/${symbol}/bars?range=${next}`);
-      if (!res.ok) throw new Error(`bars request failed: ${res.status}`);
-      const data: Candle[] = await res.json();
-      if (id !== latest.current) return;
+    const { data } = await apiGet<Candle[]>(`/api/symbols/${symbol}/bars?range=${next}`);
+    if (id !== latest.current) return;
+    if (data) {
       setBars(data);
       setRange(next);
-    } catch {
-      if (id === latest.current) setFailed(next);
-    } finally {
-      if (id === latest.current) setPending(null);
+    } else {
+      setFailed(next);
     }
+    setPending(null);
   }
 
   const selected = pending ?? failed ?? range;

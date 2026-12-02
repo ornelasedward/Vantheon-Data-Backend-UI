@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { QuoteCard } from '@/components/quote-card';
 import { SymbolCard } from '@/components/symbol-card';
+import { apiPost } from '@/lib/api/client';
 import type { AgentReply } from '@/lib/agent';
 
 type Message = { role: 'user' | 'agent'; text: string; quote?: AgentReply['quote']; view?: AgentReply['view'] };
@@ -21,19 +22,9 @@ export default function ChatPage() {
     setInput('');
     setMessages((m) => [...m, { role: 'user', text }]);
     setBusy(true);
-    try {
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message: text }),
-      });
-      const data: AgentReply = await res.json();
-      setMessages((m) => [...m, { role: 'agent', ...data }]);
-    } catch {
-      setMessages((m) => [...m, { role: 'agent', text: 'Something went wrong. Try again.' }]);
-    } finally {
-      setBusy(false);
-    }
+    const { data } = await apiPost<AgentReply>('/api/chat', { message: text });
+    setMessages((m) => [...m, data ? { role: 'agent', ...data } : { role: 'agent', text: 'Something went wrong. Try again.' }]);
+    setBusy(false);
   }
 
   return (
