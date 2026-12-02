@@ -9,7 +9,9 @@ that writes money or orders also follows `order-preview-confirm`.
 
 Read this whenever a job adds or changes an endpoint, a query, a cache, a
 background job or a live feed, even if the request names another blueprint.
-The rules are stack-agnostic: Next.js route handlers or server actions, a .NET
+These are defaults: where the repo already does it differently, the repo wins
+(FACTORY.md's Data layer). For which layers exist at all (cache, jobs, live
+feed), see `default-architecture`. The rules are stack-agnostic: Next.js route handlers or server actions, a .NET
 or Node API, on Vercel, AWS or containers. Use the repo's own names for each
 piece (FACTORY.md's Map).
 
@@ -22,6 +24,7 @@ piece (FACTORY.md's Map).
 | Shared, derived | AI summaries, boards, rankings | own job output | precomputed; minutes |
 | Private | balances, positions, strategies | own DB, reconciled with the broker | per user only, short, or none |
 | Money | orders, transfers, withdrawals | broker or ledger | never cached |
+| Web / agent-fetched | news, filings, pages the agent read | stored with the message | short, shared only for public lookups |
 
 Write the class of every new field into the plan. Shared and private data never
 share a cache key.
@@ -45,7 +48,11 @@ share a cache key.
 ## 3. Pulling from providers
 
 - Keys and provider calls stay server-side. The browser and the agent call our
-  endpoint, never the provider.
+  endpoint, never the provider. A widget that loads its own data in the browser
+  is display-only: its numbers can't feed the agent, the cache or a decision.
+- Web pages and search results the agent reads follow "Web and agent-fetched
+  data" in `default-architecture`: fetched on the server, stored with the
+  message, context only, never the source of a number.
 - Every upstream call has a timeout and bounded retries with backoff and
   jitter, only on timeouts, 5xx and 429 (honour Retry-After, capped). Never
   retry a call that spends money.

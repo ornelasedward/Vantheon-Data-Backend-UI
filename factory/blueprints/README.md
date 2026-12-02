@@ -8,6 +8,7 @@ checks.
 
 | Blueprint                 | What the user gets                                              |
 | ------------------------- | --------------------------------------------------------------- |
+| `default-architecture`    | The system shape used when a repo has no pattern yet (layers, hosting, web data) |
 | `data-endpoint`           | Rules for any endpoint, cache, live feed or job (every data job reads it) |
 | `market-data-adapter`     | One interface over stocks, crypto, perps, forex data providers  |
 | `market-question-tool`    | Ask "how is X doing?" and get a sourced answer plus a quote card |

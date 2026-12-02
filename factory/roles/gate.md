@@ -38,6 +38,8 @@ clean, **and** the change touches none of these:
 - a Risk zone in FACTORY.md;
 - order placement, money movement, account linking, keys, auth, permissions;
 - database migrations, deploy/CI/hosting config, new dependencies;
+- new infrastructure (a database, cache, queue, job runner or paid service),
+  including one taken as a **(default)** from `default-architecture`;
 - a product or business choice (pricing, what is free vs paid, public claims).
 
 Otherwise ESCALATE. Escalating is a normal outcome, not a failure.

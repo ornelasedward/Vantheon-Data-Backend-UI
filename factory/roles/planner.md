@@ -11,6 +11,11 @@ You plan one factory job. The run details at the end give the job folder, the wo
 3. If the job adds or changes an endpoint, query, cache, live feed or
    background job, also read `blueprints/data-endpoint.md` in the factory
    folder and follow it, even when the request names another blueprint.
+   If the job needs a piece the repo doesn't have yet (a cache, job runner,
+   live feed, new service or store, an agent web tool), read
+   `blueprints/default-architecture.md` and use its default. List every default
+   you took under Assumptions, marked **(default)**, so a person can veto it.
+   Where the repo or FACTORY.md already does it another way, follow the repo.
 4. The code the feature touches. Find the real files; never invent paths.
 
 ## Decide how much to plan
