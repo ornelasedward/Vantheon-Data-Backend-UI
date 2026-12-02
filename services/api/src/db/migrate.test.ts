@@ -16,8 +16,9 @@ const config = {
   CACHE_MAX_ENTRIES: 2000,
   LAST_GOOD_MAX_ENTRIES: 2000,
 };
-const FIRST = '20261201_create_conversations_and_messages.sql';
-const TABLES = ['conversations', 'messages', 'schema_migrations'];
+const FILES = ['20261201_create_conversations_and_messages.sql', '20261202_create_daily_bars.sql'];
+const TABLES = ['conversations', 'messages', 'daily_bars', 'daily_bar_spans', 'schema_migrations'];
+const sqlOf = (file: string) => readFileSync(fileURLToPath(new URL(`../../migrations/${file}`, import.meta.url)), 'utf8');
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -27,16 +28,17 @@ afterEach(() => {
 describe('migrate', () => {
   it('applies every migration twice without error', () => {
     const db = openDatabase(':memory:');
-    expect(migrate(db)).toEqual({ applied: [FIRST], total: 1 });
-    expect(migrate(db)).toEqual({ applied: [], total: 1 });
-    expect(db.prepare('SELECT name FROM schema_migrations').all().map((r) => r.name)).toEqual([FIRST]);
+    expect(migrate(db)).toEqual({ applied: FILES, total: 2 });
+    expect(migrate(db)).toEqual({ applied: [], total: 2 });
+    expect(db.prepare('SELECT name FROM schema_migrations ORDER BY name').all().map((r) => r.name)).toEqual(FILES);
 
-    // The file itself is idempotent, not only the runner.
-    const sql = readFileSync(fileURLToPath(new URL(`../../migrations/${FIRST}`, import.meta.url)), 'utf8');
+    // Each file itself is idempotent, not only the runner.
     const raw = openDatabase(':memory:');
-    raw.exec(sql);
-    raw.exec(sql);
-    checkSchema(raw, ['conversations', 'messages']);
+    for (const file of FILES) {
+      raw.exec(sqlOf(file));
+      raw.exec(sqlOf(file));
+    }
+    checkSchema(raw, ['conversations', 'messages', 'daily_bars', 'daily_bar_spans']);
   });
 
   it('startup check fails clearly when a table is missing', async () => {
@@ -46,6 +48,14 @@ describe('migrate', () => {
     db.exec('DROP TABLE messages');
     expect(() => checkSchema(db, TABLES)).toThrow('database: missing table(s) messages');
     await expect(buildApp({ config, db })).rejects.toThrow(/messages/);
+  });
+
+  it('startup check names daily_bars when it is missing', () => {
+    // A database with only the first migration applied, as before this one existed.
+    const db = openDatabase(':memory:');
+    db.exec(sqlOf(FILES[0]));
+    expect(() => checkSchema(db, TABLES)).toThrow('database: missing table(s) daily_bars, daily_bar_spans, schema_migrations');
+    expect(() => checkSchema(db, ['conversations', 'messages', 'daily_bars'])).toThrow('database: missing table(s) daily_bars');
   });
 
   it('a failing migration rolls back and stops', () => {

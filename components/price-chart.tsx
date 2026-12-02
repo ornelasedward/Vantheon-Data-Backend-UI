@@ -7,16 +7,28 @@ import { Range, type Candle } from '@/lib/candles';
 const W = 300;
 const H = 100;
 
-function linePath(bars: Candle[]) {
-  const closes = bars.map((b) => b.c);
-  const min = Math.min(...closes);
-  const span = Math.max(...closes) - min || 1;
-  return closes
-    .map((c, i) => `${i === 0 ? 'M' : 'L'}${((i / (closes.length - 1)) * W).toFixed(1)},${(H - ((c - min) / span) * H).toFixed(1)}`)
-    .join(' ');
+// Price to SVG y, over the closes and any reference line drawn with them.
+function yScale(values: number[]) {
+  const min = Math.min(...values);
+  const span = Math.max(...values) - min || 1;
+  return (v: number) => (H - ((v - min) / span) * H).toFixed(1);
 }
 
-export function PriceChart({ symbol, range: initialRange, bars: initialBars }: { symbol: string; range: Range; bars: Candle[] }) {
+function linePath(bars: Candle[], y: (v: number) => string) {
+  return bars.map((b, i) => `${i === 0 ? 'M' : 'L'}${((i / (bars.length - 1)) * W).toFixed(1)},${y(b.c)}`).join(' ');
+}
+
+export function PriceChart({
+  symbol,
+  range: initialRange,
+  bars: initialBars,
+  prevClose,
+}: {
+  symbol: string;
+  range: Range;
+  bars: Candle[];
+  prevClose?: number;
+}) {
   const [range, setRange] = useState(initialRange);
   const [bars, setBars] = useState(initialBars);
   const [pending, setPending] = useState<Range | null>(null);
@@ -39,19 +51,41 @@ export function PriceChart({ symbol, range: initialRange, bars: initialBars }: {
   }
 
   const selected = pending ?? failed ?? range;
-  const up = bars.at(-1)!.c >= bars[0].o;
+  // The previous close is the reference for today's change, so it is drawn on 1D only.
+  const baseline = range === '1D' ? prevClose : undefined;
+  const y = yScale([...bars.map((b) => b.c), ...(baseline === undefined ? [] : [baseline])]);
+  const up = bars.length > 0 && bars.at(-1)!.c >= bars[0].o;
 
   return (
     <div className="mt-2">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="none"
-        role="img"
-        aria-label={`${symbol} ${range} price chart`}
-        className={`h-24 w-full ${up ? 'text-up' : 'text-down'} ${pending ? 'opacity-40' : ''}`}
-      >
-        <path d={linePath(bars)} fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-      </svg>
+      {bars.length < 2 ? (
+        <div className={`flex h-24 items-center justify-center text-xs text-muted ${pending ? 'opacity-40' : ''}`}>
+          Not enough data yet
+        </div>
+      ) : (
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          preserveAspectRatio="none"
+          role="img"
+          aria-label={`${symbol} ${range} price chart`}
+          className={`h-24 w-full ${up ? 'text-up' : 'text-down'} ${pending ? 'opacity-40' : ''}`}
+        >
+          {baseline !== undefined && (
+            <line
+              x1={0}
+              x2={W}
+              y1={y(baseline)}
+              y2={y(baseline)}
+              className="text-muted"
+              stroke="currentColor"
+              strokeWidth={1}
+              strokeDasharray="4 4"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          <path d={linePath(bars, y)} fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        </svg>
+      )}
       {failed && (
         <div className="mt-1 flex items-center gap-2 text-xs text-down">
           Couldn&apos;t load {failed} chart

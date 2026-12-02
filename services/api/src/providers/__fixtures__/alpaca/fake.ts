@@ -7,9 +7,30 @@ import snapshotsNvda from './snapshots-nvda.json';
 export const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
+// NVDA has no session on these weekdays (the fake's only holidays).
+const HOLIDAYS = new Set(['2026-01-01', '2026-11-26']);
+const DAY_MS = 86_400_000;
+const nyHour = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' });
+
+// Deterministic NVDA 1Day bars for every weekday from start to end (default: the recorded last session,
+// 2026-12-01), each stamped at New York midnight like Alpaca's. Prices depend only on the date.
+function synthDailyBars(start: string, end = '2026-12-01') {
+  const bars = [];
+  for (let t = Date.parse(start.slice(0, 10)); t <= Date.parse(end.slice(0, 10)); t += DAY_MS) {
+    const date = new Date(t).toISOString().slice(0, 10);
+    const weekday = new Date(t).getUTCDay();
+    if (weekday === 0 || weekday === 6 || HOLIDAYS.has(date)) continue;
+    const at = [4, 5].map((h) => t + h * 3_600_000).find((x) => nyHour.format(x) === '00')!;
+    const c = Math.round((150 + 10 * Math.sin(t / DAY_MS / 9)) * 100) / 100;
+    bars.push({ t: new Date(at).toISOString().replace('.000Z', 'Z'), o: c - 0.5, h: c + 1, l: c - 1.5, c, v: 4_000_000, n: 50_000, vw: c });
+  }
+  return { bars: { NVDA: bars }, next_page_token: null };
+}
+
 // Fake Alpaca: answers from the recorded JSON by path, timeframe and page token; records every request.
+// `synthDaily`: NVDA 1Day requests get synthDailyBars for their start..end instead of the recorded three bars.
 // Used by the provider and service tests and by scripts/cache-evals.ts (offline).
-export function fakeAlpaca() {
+export function fakeAlpaca(opts: { synthDaily?: boolean } = {}) {
   const requests: { url: URL; headers: Record<string, string> }[] = [];
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -19,6 +40,8 @@ export function fakeAlpaca() {
     if (symbols !== 'NVDA') return json(barsEmpty);
     if (url.searchParams.get('timeframe') === '5Min')
       return json(url.searchParams.get('page_token') ? bars5MinPage2 : bars5MinPage1);
+    if (opts.synthDaily && url.searchParams.get('timeframe') === '1Day')
+      return json(synthDailyBars(url.searchParams.get('start')!, url.searchParams.get('end') ?? undefined));
     return json(bars1Day);
   };
   return { fetch, requests };
