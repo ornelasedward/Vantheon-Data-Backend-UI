@@ -7,7 +7,7 @@ function fakeEquity() {
   const seen: string[] = [];
   const provider: MarketProvider = {
     name: 'alpaca',
-    getSymbolView: async (symbol, range) => (seen.push(symbol), fixtureProvider.getSymbolView(symbol, range)),
+    getSnapshot: async (symbol) => (seen.push(symbol), fixtureProvider.getSnapshot(symbol)),
     getBars: async (symbol, range) => (seen.push(symbol), fixtureProvider.getBars(symbol, range)),
   };
   return { provider, seen };
@@ -18,10 +18,10 @@ describe('createRouterProvider', () => {
     const { provider, seen } = fakeEquity();
     const router = createRouterProvider(provider);
     expect(router.name).toBe('alpaca');
-    expect((await router.getSymbolView('BTC', '1M'))?.quote.source).toBe('fixture');
+    expect((await router.getSnapshot('BTC'))?.quote.source).toBe('fixture');
     await router.getBars('ETH', '1W');
     expect(seen).toEqual([]);
-    await router.getSymbolView('NVDA', '1M');
+    await router.getSnapshot('NVDA');
     await router.getBars('MSFT', '1D');
     expect(seen).toEqual(['NVDA', 'MSFT']);
   });

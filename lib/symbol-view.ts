@@ -33,6 +33,33 @@ export function summarize(quote: Quote, stats: Stat[]): string {
   );
 }
 
+// One assembler for every source: the day range comes from the snapshot, the 52w range from 1Y bars.
+export function buildSymbolView(
+  s: { quote: Quote; dayHigh: number; dayLow: number; dayVolume: number },
+  range: Range,
+  bars: Candle[],
+  yearBars: Candle[],
+  stale = false,
+): SymbolView {
+  // Include the day range so the 52w range always contains it.
+  const stats: Stat[] = [
+    { label: 'Day high', value: s.dayHigh, unit: 'USD' },
+    { label: 'Day low', value: s.dayLow, unit: 'USD' },
+    { label: '24h volume', value: s.dayVolume },
+    { label: '52w high', value: Math.max(s.dayHigh, ...yearBars.map((b) => b.h)), unit: 'USD' },
+    { label: '52w low', value: Math.min(s.dayLow, ...yearBars.map((b) => b.l)), unit: 'USD' },
+  ];
+
+  return SymbolView.parse({
+    quote: s.quote,
+    range,
+    bars,
+    stats,
+    summary: { text: summarize(s.quote, stats), asOf: s.quote.asOf, model: 'template' },
+    stale,
+  });
+}
+
 export function getSymbolView(symbol: string, range: Range = '1M', now: Date = new Date()): SymbolView | null {
   const quote = getQuote(symbol, now);
   const bars = getCandles(symbol, range, now);
@@ -42,21 +69,5 @@ export function getSymbolView(symbol: string, range: Range = '1M', now: Date = n
 
   const dayHigh = Math.max(...day.map((b) => b.h));
   const dayLow = Math.min(...day.map((b) => b.l));
-  // Include today's bars so the 52w range always contains the day range.
-  const stats: Stat[] = [
-    { label: 'Day high', value: dayHigh, unit: 'USD' },
-    { label: 'Day low', value: dayLow, unit: 'USD' },
-    { label: '24h volume', value: day.reduce((sum, b) => sum + b.v, 0) },
-    { label: '52w high', value: Math.max(dayHigh, ...year.map((b) => b.h)), unit: 'USD' },
-    { label: '52w low', value: Math.min(dayLow, ...year.map((b) => b.l)), unit: 'USD' },
-  ];
-
-  return SymbolView.parse({
-    quote,
-    range,
-    bars,
-    stats,
-    summary: { text: summarize(quote, stats), asOf: quote.asOf, model: 'template' },
-    stale: false,
-  });
+  return buildSymbolView({ quote, dayHigh, dayLow, dayVolume: day.reduce((sum, b) => sum + b.v, 0) }, range, bars, year);
 }

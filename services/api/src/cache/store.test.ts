@@ -49,6 +49,20 @@ describe('cached', () => {
     expect(load.calls).toBe(2);
   });
 
+  it('takes the TTL from the loaded value when given a function', async () => {
+    let now = 0;
+    const store = new MemoryCacheStore(() => now);
+    const load = counter('long');
+    const ttl = (value: string) => (value === 'long' ? 60 : 5);
+    await cached(store, 'k', ttl, load);
+    now = 59_999;
+    await cached(store, 'k', ttl, load);
+    expect(load.calls).toBe(1);
+    now = 60_000;
+    await cached(store, 'k', ttl, load);
+    expect(load.calls).toBe(2);
+  });
+
   it('serves the last-good value as stale when a load fails, and rethrows without one', async () => {
     let now = 0;
     const store = new MemoryCacheStore(() => now);
