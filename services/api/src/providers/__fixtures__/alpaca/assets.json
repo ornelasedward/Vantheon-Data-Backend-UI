@@ -1,0 +1,22 @@
+[
+  { "symbol": "AMD", "name": "Advanced Micro Devices, Inc. Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "PLTR", "name": "Palantir Technologies Inc. Class A Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "COST", "name": "Costco Wholesale Corporation Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "AAPL", "name": "Apple Inc. Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "APLE", "name": "Apple Hospitality REIT, Inc.", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "A", "name": "Agilent Technologies Inc. Common Stock", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "IT", "name": "Gartner, Inc. Common Stock", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "ON", "name": "ON Semiconductor Corporation Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "ALL", "name": "Allstate Corporation (The) Common Stock", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "ARE", "name": "Alexandria Real Estate Equities, Inc. Common Stock", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "GTIM", "name": "Good Times Restaurants Inc.", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "NVDA", "name": "NVIDIA Corporation Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "TSLA", "name": "Tesla, Inc. Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "MSFT", "name": "Microsoft Corporation Common Stock", "tradable": true, "exchange": "NASDAQ", "status": "active", "class": "us_equity" },
+  { "symbol": "WMT", "name": "Walmart Inc. Common Stock", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "F", "name": "Ford Motor Company Common Stock", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "BRK.B", "name": "Berkshire Hathaway Inc. Class B Common Stock", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "TSM", "name": "Taiwan Semiconductor Manufacturing Company Ltd. American Depositary Shares", "tradable": true, "exchange": "NYSE", "status": "active", "class": "us_equity" },
+  { "symbol": "OTCX", "name": "Otcland Pink Sheet Holdings", "tradable": true, "exchange": "OTC", "status": "active", "class": "us_equity" },
+  { "symbol": "HALT", "name": "Haltedco Industries Inc. Common Stock", "tradable": false, "exchange": "NYSE", "status": "active", "class": "us_equity" }
+]
