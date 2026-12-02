@@ -8,7 +8,7 @@
   --color-muted: #8a93a3;
   --color-accent: #5b8cff;
   --color-up: #2fb67c;
-  --color-down: #e5484d;
+  --color-down: #f5793b;
 }
 
 body {
@@ -39,6 +39,13 @@ body {
   animation: launch-intro-land 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.6s forwards;
 }
 
+/* Symbol screen sheet (app/@sheet): slides up over the chat on mobile; a plain page from md (48rem) up. */
+@media (max-width: 47.99rem) and (prefers-reduced-motion: no-preference) {
+  .sheet-up {
+    animation: sheet-up 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
 html[data-intro='skip'] .launch-intro {
   display: none;
 }
@@ -51,6 +58,11 @@ html[data-intro='skip'] .launch-intro {
 @keyframes logo-draw {
   to {
     stroke-dashoffset: 0;
+  }
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
   }
 }
 @keyframes launch-intro-land {

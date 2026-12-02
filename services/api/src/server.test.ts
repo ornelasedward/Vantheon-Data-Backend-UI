@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Candle, type Range } from '@/lib/candles';
 import { Conversation } from '@/lib/conversation';
 import { SymbolView } from '@/lib/symbol-view';
+import { Watchlist } from '@/lib/watchlist';
 import { MemoryCacheStore } from './cache/store';
 import { openDatabase } from './db/client';
 import { UpstreamError } from './errors';
@@ -238,6 +239,17 @@ describe('conversations', () => {
     const missing = await a.inject('/api/conversations/00000000-0000-4000-8000-000000000000');
     expect(missing.statusCode).toBe(404);
     expectErrorBody(missing.json(), 'CONVERSATION_NOT_FOUND');
+  });
+});
+
+describe('GET /api/watchlists/default', () => {
+  it('returns the seeded list, private and never stored by a shared cache', async () => {
+    const res = await (await app()).inject('/api/watchlists/default');
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('private, no-store');
+    const list = Watchlist.parse(res.json());
+    expect(list.items.map((i) => i.symbol)).toEqual(['NVDA', 'AAPL', 'TSLA', 'MSFT', 'AMZN']);
+    expect(list.items.every((i) => i.quote !== null)).toBe(true);
   });
 });
 

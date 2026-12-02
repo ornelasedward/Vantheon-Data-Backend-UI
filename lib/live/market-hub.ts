@@ -22,6 +22,8 @@ export function createMarketHub(opts: { url: string; WebSocket?: typeof WebSocke
   const WS = opts.WebSocket ?? WebSocket;
   const listeners = new Map<string, Set<Listener>>();
   const reconnectCbs = new Set<() => void>();
+  // Last status per watched symbol: the server sends it only on subscribe, so a later listener gets it from here.
+  const lastStatus = new Map<string, HubEnvelope>();
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
@@ -52,11 +54,13 @@ export function createMarketHub(opts: { url: string; WebSocket?: typeof WebSocke
       if (!parsed.success) return console.warn('market hub: unexpected message', ev.data);
       const e = parsed.data;
       if (e.kind === 'error') return console.warn(`market hub: ${e.code}: ${e.message}`);
+      if (e.kind === 'status' && listeners.has(e.symbol)) lastStatus.set(e.symbol, e);
       listeners.get(e.symbol)?.forEach((cb) => cb(e));
     };
     ws.onclose = () => {
       if (socket !== ws) return;
       socket = null;
+      lastStatus.clear();
       retryTimer = setTimeout(connect, reconnectDelayMs(attempt++, opts.random));
     };
   }
@@ -70,9 +74,12 @@ export function createMarketHub(opts: { url: string; WebSocket?: typeof WebSocke
         else send('subscribe', symbol);
       }
       set.add(cb);
+      const status = lastStatus.get(symbol);
+      if (status) cb(status);
       return () => {
         if (!set.delete(cb) || set.size || listeners.get(symbol) !== set) return;
         listeners.delete(symbol);
+        lastStatus.delete(symbol);
         send('unsubscribe', symbol);
       };
     },
