@@ -1,19 +1,49 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { QuoteCard } from '@/components/quote-card';
 import { SymbolCard } from '@/components/symbol-card';
-import { apiPost } from '@/lib/api/client';
+import { apiGet, apiPost } from '@/lib/api/client';
 import type { AgentReply } from '@/lib/agent';
+import type { Conversation } from '@/lib/conversation';
 
 type Message = { role: 'user' | 'agent'; text: string; quote?: AgentReply['quote']; view?: AgentReply['view'] };
+type ChatResponse = AgentReply & { conversationId: string; messageId: string };
+
+const GREETING: Message = { role: 'agent', text: 'Ask me about a stock or crypto.' };
+// One saved conversation per browser.
+const CONVERSATION_KEY = 'mc:conversationId';
 
 export default function ChatPage() {
-  const [messages, setMessages] = useState<Message[]>([
-    { role: 'agent', text: 'Ask me about a stock or crypto.' },
-  ]);
+  const [messages, setMessages] = useState<Message[]>([GREETING]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+
+  // Reload the saved conversation. The greeting shows until it arrives; a 404 forgets the id,
+  // any other failure keeps it for next time.
+  useEffect(() => {
+    const id = localStorage.getItem(CONVERSATION_KEY);
+    if (!id) return;
+    setConversationId(id);
+    const controller = new AbortController();
+    apiGet<Conversation>(`/api/conversations/${id}`, { signal: controller.signal }).then(({ data, status }) => {
+      if (data) {
+        // Keep anything sent while the reload was in flight.
+        setMessages((m) => (m.length === 1 ? [GREETING, ...data.messages] : m));
+      } else if (status === 404) {
+        localStorage.removeItem(CONVERSATION_KEY);
+        setConversationId(null);
+      }
+    });
+    return () => controller.abort();
+  }, []);
+
+  function remember(id: string | null) {
+    if (id) localStorage.setItem(CONVERSATION_KEY, id);
+    else localStorage.removeItem(CONVERSATION_KEY);
+    setConversationId(id);
+  }
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
@@ -22,8 +52,18 @@ export default function ChatPage() {
     setInput('');
     setMessages((m) => [...m, { role: 'user', text }]);
     setBusy(true);
-    const { data } = await apiPost<AgentReply>('/api/chat', { message: text });
-    setMessages((m) => [...m, data ? { role: 'agent', ...data } : { role: 'agent', text: 'Something went wrong. Try again.' }]);
+    const { data, code } = await apiPost<ChatResponse>('/api/chat', { message: text, conversationId: conversationId ?? undefined });
+    let answer: Message;
+    if (data) {
+      remember(data.conversationId);
+      answer = { role: 'agent', text: data.text, quote: data.quote, view: data.view };
+    } else if (code === 'CONVERSATION_NOT_FOUND') {
+      remember(null);
+      answer = { role: 'agent', text: 'That conversation is gone. Send again to start a new one.' };
+    } else {
+      answer = { role: 'agent', text: 'Something went wrong. Try again.' };
+    }
+    setMessages((m) => [...m, answer]);
     setBusy(false);
   }
 

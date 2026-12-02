@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { Candle, type Range } from '@/lib/candles';
+import { Conversation } from '@/lib/conversation';
 import { SymbolView } from '@/lib/symbol-view';
 import { MemoryCacheStore } from './cache/store';
 import { UpstreamError } from './errors';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
 import { buildApp } from './server';
 
-const config = { API_PORT: 0, CORS_ORIGIN: 'http://localhost:3000' };
+const config = { API_PORT: 0, CORS_ORIGIN: 'http://localhost:3000', DATABASE_PATH: ':memory:' };
 
 // Fixture provider with per-method call counting and a switchable failure.
 function fakeProvider(name = 'fixture') {
@@ -120,6 +121,53 @@ describe('POST /api/chat', () => {
     const res = await post('<message/>', 'application/xml');
     expect(res.statusCode).toBe(400);
     expectErrorBody(res.json(), 'INVALID_BODY');
+  });
+});
+
+describe('conversations', () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const chat = (a: Awaited<ReturnType<typeof app>>, payload: Record<string, unknown>) =>
+    a.inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload });
+
+  it('POST /api/chat twice continues one conversation', async () => {
+    const a = await app();
+    const first = await chat(a, { message: 'how is NVDA doing?' });
+    expect(first.statusCode).toBe(200);
+    const { conversationId, messageId } = first.json();
+    expect(conversationId).toMatch(UUID);
+    expect(messageId).toMatch(UUID);
+    const second = await chat(a, { message: 'and TSLA?', conversationId });
+    expect(second.statusCode).toBe(200);
+    expect(second.headers['cache-control']).toBe('no-store');
+    expect(second.json().conversationId).toBe(conversationId);
+
+    const res = await a.inject(`/api/conversations/${conversationId}`);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('private, no-store');
+    const conversation = Conversation.parse(res.json());
+    expect(conversation.messages.map((m) => m.role)).toEqual(['user', 'agent', 'user', 'agent']);
+    expect(conversation.messages[1].id).toBe(messageId);
+    expect(conversation.messages[1].view).toEqual(first.json().view);
+    expect(conversation.messages[3].view?.quote.symbol).toBe('TSLA');
+  });
+  it('POST with an unknown conversationId is 404 CONVERSATION_NOT_FOUND', async () => {
+    const res = await chat(await app(), { message: 'hi', conversationId: '00000000-0000-4000-8000-000000000000' });
+    expect(res.statusCode).toBe(404);
+    expectErrorBody(res.json(), 'CONVERSATION_NOT_FOUND');
+  });
+  it('POST with a conversationId that is not a uuid is 400 INVALID_BODY', async () => {
+    const res = await chat(await app(), { message: 'hi', conversationId: 'abc' });
+    expect(res.statusCode).toBe(400);
+    expectErrorBody(res.json(), 'INVALID_BODY');
+  });
+  it('GET /api/conversations/:id rejects a bad id with 400 INVALID_ID and an unknown one with 404', async () => {
+    const a = await app();
+    const bad = await a.inject('/api/conversations/abc');
+    expect(bad.statusCode).toBe(400);
+    expectErrorBody(bad.json(), 'INVALID_ID');
+    const missing = await a.inject('/api/conversations/00000000-0000-4000-8000-000000000000');
+    expect(missing.statusCode).toBe(404);
+    expectErrorBody(missing.json(), 'CONVERSATION_NOT_FOUND');
   });
 });
 
