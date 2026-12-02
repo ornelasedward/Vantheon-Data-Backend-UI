@@ -22,6 +22,8 @@ const config = {
   TRUST_PROXY: 'off' as const,
   CACHE_MAX_ENTRIES: 2000,
   LAST_GOOD_MAX_ENTRIES: 2000,
+  ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex',
+  ALPACA_STREAM_MAX_SYMBOLS: 30,
 };
 
 // Tue 2026-12-01 10:00 New York, market open (snapshot TTL 5 s).

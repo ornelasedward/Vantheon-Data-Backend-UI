@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
+import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { DatabaseSync } from 'node:sqlite';
 import { MemoryCacheStore, type CacheStore } from './cache/store';
@@ -11,14 +12,17 @@ import { openDatabase, resolveDatabasePath } from './db/client';
 import { checkSchema, migrate } from './db/migrate';
 import { clientErrorHandler, frameworkErrors, registerErrorHandler } from './errors';
 import { createAlpacaProvider } from './providers/alpaca';
+import { createAlpacaStream, type AlpacaStream } from './providers/alpaca-stream';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
 import { createRouterProvider } from './providers/router';
 import { createUpstreamCounter } from './providers/upstream-calls';
 import { chatRoutes } from './routes/chat';
 import { conversationRoutes } from './routes/conversations';
+import { marketHubRoutes } from './routes/market-hub';
 import { symbolRoutes } from './routes/symbols';
 import { createChatService } from './services/chat';
 import { createConversationsService } from './services/conversations';
+import { createLiveService } from './services/live';
 import { createSymbolsService } from './services/symbols';
 
 // Live Alpaca (IEX) for stocks when both keys are set, crypto stays on fixtures; otherwise fixtures only.
@@ -36,6 +40,17 @@ function pickProvider(app: FastifyInstance, config: Config, now: () => Date): Ma
   );
 }
 
+// One Alpaca market-data socket per process, only with both keys (crypto is never streamed).
+// The test feed (path /v2/test) carries FAKEPACA at any hour.
+function pickStream(app: FastifyInstance, config: Config): AlpacaStream | null {
+  const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = config;
+  if (!keyId || !secretKey) return null;
+  app.log.info(`live prices: ${config.ALPACA_STREAM_URL}`);
+  return createAlpacaStream({ url: config.ALPACA_STREAM_URL, keyId, secretKey, log: app.log });
+}
+
+const isTestFeed = (url: string) => new URL(url).pathname === '/v2/test';
+
 export async function buildApp(
   deps: {
     provider?: MarketProvider;
@@ -43,6 +58,8 @@ export async function buildApp(
     config?: Config;
     now?: () => Date;
     db?: DatabaseSync;
+    // Tests: a stream pointed at a fake Alpaca server; null = no keys.
+    stream?: AlpacaStream | null;
     // Tests: receives the log lines (info and up) as JSON strings.
     logStream?: { write(line: string): void };
   } = {},
@@ -75,6 +92,8 @@ export async function buildApp(
   registerErrorHandler(app);
   // Off by default; routes opt in with config.rateLimit (only /api/symbols/* today).
   await app.register(rateLimit, { global: false });
+  // Browser messages are tiny ({ action, symbol }); anything over 1 KB closes the socket.
+  await app.register(websocket, { options: { maxPayload: 1024 } });
 
   app.get('/health', async (_request, reply) => {
     reply.header('cache-control', 'no-store');
@@ -92,6 +111,18 @@ export async function buildApp(
     rateLimitPerMinute: config.RATE_LIMIT_SYMBOLS_PER_MINUTE,
     trustProxy: config.TRUST_PROXY,
   });
+  const testFeed = isTestFeed(config.ALPACA_STREAM_URL);
+  const live = createLiveService({
+    stream: deps.stream === undefined ? pickStream(app, config) : deps.stream,
+    symbols,
+    now,
+    maxSymbols: config.ALPACA_STREAM_MAX_SYMBOLS,
+    alwaysOpen: testFeed,
+    source: testFeed ? 'alpaca-test' : 'alpaca-iex',
+    log: app.log,
+  });
+  app.addHook('onClose', async () => live.close());
+  await app.register(marketHubRoutes, { prefix: '/hubs', live, corsOrigin: config.CORS_ORIGIN });
   const conversations = createConversationsService(db, now);
   await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols), conversations });
   await app.register(conversationRoutes, { prefix: '/api/conversations', service: conversations });
