@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { apiGet } from '@/lib/api/client';
 import { Range, type Candle } from '@/lib/candles';
+import { mergeBar } from '@/lib/live/live-quote';
 
 const W = 300;
 const H = 100;
@@ -18,15 +19,18 @@ function linePath(bars: Candle[], y: (v: number) => string) {
   return bars.map((b, i) => `${i === 0 ? 'M' : 'L'}${((i / (bars.length - 1)) * W).toFixed(1)},${y(b.c)}`).join(' ');
 }
 
+// liveBar: the forming 1D bar from the market hub, merged by t while the 1D range is shown.
 export function PriceChart({
   symbol,
   range: initialRange,
   bars: initialBars,
+  liveBar,
   prevClose,
 }: {
   symbol: string;
   range: Range;
   bars: Candle[];
+  liveBar?: Candle;
   prevClose?: number;
 }) {
   const [range, setRange] = useState(initialRange);
@@ -53,12 +57,13 @@ export function PriceChart({
   const selected = pending ?? failed ?? range;
   // The previous close is the reference for today's change, so it is drawn on 1D only.
   const baseline = range === '1D' ? prevClose : undefined;
-  const y = yScale([...bars.map((b) => b.c), ...(baseline === undefined ? [] : [baseline])]);
-  const up = bars.length > 0 && bars.at(-1)!.c >= bars[0].o;
+  const shown = range === '1D' && liveBar ? mergeBar(bars, liveBar) : bars;
+  const y = yScale([...shown.map((b) => b.c), ...(baseline === undefined ? [] : [baseline])]);
+  const up = shown.length > 0 && shown.at(-1)!.c >= shown[0].o;
 
   return (
     <div className="mt-2">
-      {bars.length < 2 ? (
+      {shown.length < 2 ? (
         <div className={`flex h-24 items-center justify-center text-xs text-muted ${pending ? 'opacity-40' : ''}`}>
           Not enough data yet
         </div>
@@ -83,7 +88,7 @@ export function PriceChart({
               vectorEffect="non-scaling-stroke"
             />
           )}
-          <path d={linePath(bars, y)} fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+          <path d={linePath(shown, y)} fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
         </svg>
       )}
       {failed && (

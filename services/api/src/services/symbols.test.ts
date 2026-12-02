@@ -261,6 +261,50 @@ describe('symbols service: view parity', () => {
   });
 });
 
+describe('symbols service: live write-through', () => {
+  it('getSnapshot is the cached snapshot read getView uses', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { service } = setup(provider, '2026-12-01T15:00:00Z');
+    const { value, stale } = await service.getSnapshot('NVDA');
+    await service.getView('NVDA', '1M');
+    expect(calls.snapshot).toBe(1);
+    expect([value.quote.symbol, stale]).toEqual(['NVDA', false]);
+  });
+
+  it('applyTrade updates the cached snapshot: price, change vs prevClose, asOf, day range and volume', async () => {
+    const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
+    const { provider, paths } = recordedAlpaca(clock);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    const { value: before } = await service.getSnapshot('NVDA');
+    const prevClose = 152.39;
+    const after = await service.applyTrade('NVDA', { price: 190, size: 50, at: '2026-12-01T15:00:01.000Z' }, prevClose);
+    expect(after?.quote).toMatchObject({ price: 190, asOf: '2026-12-01T15:00:01.000Z', marketOpen: true });
+    expect(after?.quote.changePct24h).toBeCloseTo((190 / prevClose - 1) * 100, 10);
+    expect([after?.dayHigh, after?.dayLow, after?.dayVolume]).toEqual([190, before.dayLow, before.dayVolume + 50]);
+    // REST reads the written snapshot, with no new upstream call, and keeps it SNAPSHOT_TTL (5 s) from the trade.
+    clock.t += 4 * SECOND;
+    const view = await service.getView('NVDA', '1D');
+    expect(view.quote.price).toBe(190);
+    expect(paths.filter((p) => p === '/v2/stocks/snapshots')).toHaveLength(1);
+  });
+
+  it('applyTrade writes nothing when no snapshot is cached', async () => {
+    const { service } = setup(fixtureProvider, '2026-12-01T15:00:00Z');
+    expect(await service.applyTrade('NVDA', { price: 190, size: 1, at: '2026-12-01T15:00:01.000Z' }, 180)).toBeNull();
+  });
+
+  it('refreshSnapshot reads the provider and replaces the cached snapshot', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { service } = setup(provider, '2026-12-01T15:00:00Z');
+    await service.getSnapshot('NVDA');
+    await service.applyTrade('NVDA', { price: 1, size: 1, at: '2026-12-01T15:00:01.000Z' }, 2);
+    const fresh = await service.refreshSnapshot('NVDA');
+    expect(calls.snapshot).toBe(2);
+    expect((await service.getSnapshot('NVDA')).value).toEqual(fresh);
+    expect(fresh?.quote.price).toBe(182.4);
+  });
+});
+
 // Alpaca with synthetic NVDA daily bars and stored history in a fresh :memory: db.
 function storedHistory(iso: string) {
   const clock = { t: Date.parse(iso) };
