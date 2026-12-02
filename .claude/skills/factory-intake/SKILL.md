@@ -34,7 +34,8 @@ narrow briefs. If you can't, work through the three yourself, quickly:
 3. **Risk zones and conventions.** Code that places orders, moves money,
    touches keys/secrets, auth/session, permissions, migrations, infra/deploy
    config. Also house style: folder layout, naming, test style, lint config,
-   existing `CLAUDE.md`/`AGENTS.md`/`README` rules.
+   existing `CLAUDE.md`/`AGENTS.md`/`README` rules, and where the team
+   records decisions (`docs/adr/`, `docs/decisions/`, or none).
 
 ## 2. Check (yourself)
 
@@ -72,6 +73,7 @@ and TTLs, live feeds, background jobs, migrations. Where the repo's way differs
 from `blueprints/data-endpoint.md`, the repo wins: say so here.
 ## Conventions
 The rules to follow, each with a path that shows it.
+Decision records: <folder, or "none">.
 ## Risk zones (always escalate)
 Paths and topics where a change needs a human: orders/money, keys, auth, migrations, deploy.
 ## Baseline

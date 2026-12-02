@@ -22,13 +22,15 @@ Start at 50, add the signals that hold, clamp to 0-100.
 | `checks-proven`   | Every Check has concrete evidence in build.md                      | +15    |
 | `rechecked`       | You re-ran a Check and it held                                     | +10    |
 | `red-green`       | A test failed before the change and passes after                   | +10    |
-| `reviews-clean`   | All final-round reviews PASS with no real problem in Notes          | +10    |
+| `reviews-clean`   | All final-round reviews PASS; any Notes are low-rated or guesses    | +10    |
 | `small-surface`   | The diff stays in the files the plan named                         | +5     |
 | `off-plan`        | The diff touches files or behaviour the plan didn't name           | -15    |
 | `unverified`      | A Check rests on reasoning only, no command or screenshot          | -15    |
 | `contract-change` | Changes an API/type/deep-link others depend on without updating them | -15  |
 | `product-call`    | Rests on an Assumption marked (product)                            | -20    |
 | `failing-check`   | A non-baseline check fails                                         | cap 40 |
+| `unchecked`       | A risky change rests on an assumption marked unchecked             | -15    |
+| `tests-weakened`  | The diff deletes, skips or loosens a test or check the plan didn't ask for | cap 40 |
 
 ## Decide
 
@@ -40,6 +42,8 @@ clean, **and** the change touches none of these:
 - database migrations, deploy/CI/hosting config, new dependencies;
 - new infrastructure (a database, cache, queue, job runner or paid service),
   including one taken as a **(default)** from `default-architecture`;
+- a bug fix whose plan gave the root cause less than 80% confidence, or a risky
+  change with an unchecked assumption;
 - a product or business choice (pricing, what is free vs paid, public claims).
 
 Otherwise ESCALATE. Escalating is a normal outcome, not a failure.
@@ -58,4 +62,8 @@ Two or three sentences.
 
 ## For the human
 Only when escalating: the one decision or check you need, and the files to open.
+
+## ADR candidates
+Copy the plan's ADR candidates that this change actually made, or "None".
+A person decides whether each becomes a record.
 ```

@@ -1,0 +1,33 @@
+# Command guard: one JavaScript regex per line, tested against every shell command an
+# agent runs. Lines starting with (?i) match case-insensitively. # starts a comment.
+# Block only what is catastrophic or outward-facing. Recoverable local commands stay
+# allowed (git status, git clean -fdx, rm -rf node_modules): over-blocking teaches people
+# to turn the guard off. After any change run: node factory/guard/guard.mjs --test
+
+# Publishing work: the factory never pushes, deploys or publishes; a person does.
+\bgit\b[^|;&\n]*\bpush\b
+\bgh\s+(repo\s+(delete|archive|rename)|release\s+(create|delete)|pr\s+merge)\b
+\bnpm\s+publish\b
+\b(pnpm|yarn)\s+publish\b
+\bvercel\b[^|;&\n]*(--prod\b|\bdeploy\b|\bpromote\b|\brm\b|\bremove\b)
+\b(netlify|fly|railway|heroku)\s+(deploy|destroy|apps:destroy)\b
+
+# Rewriting or deleting history and other jobs' work.
+\bgit\b[^|;&\n]*\bfilter-(branch|repo)\b
+\bgit\s+worktree\s+(remove|prune)\b
+\bgit\s+branch\s+(-D|--delete\s+--force)\s+(main|master|develop|production)\b
+\bgit\s+update-ref\s+-d\b
+
+# Wiping a disk, a drive root or a home folder.
+\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]*\s+)*("|')?(/|~|\$HOME|/\*|\*|\.\.?/?)("|')?(\s|$)
+(?i)\bremove-item\b[^|;&\n]*-recurse[^|;&\n]*\s("|')?([a-z]:\\?|~|\$home|\$env:userprofile)("|')?(\s|$)
+(?i)\b(rd|rmdir)\s+/s\b[^|;&\n]*\s[a-z]:\\?(\s|$)
+(?i)\b(mkfs(\.\w+)?|diskpart|format-volume)\b
+(?i)\bformat\s+[a-z]:
+\bdd\b[^|;&\n]*\bof=/dev/
+
+# Destroying data in a database.
+(?i)\bdrop\s+(database|schema|table)\b
+(?i)\btruncate\s+(table\s+)?\w
+(?i)\bdelete\s+from\s+\w+\s*(;|$|")
+(?i)\b(prisma\s+migrate\s+reset|supabase\s+db\s+reset|rails\s+db:(drop|reset))\b

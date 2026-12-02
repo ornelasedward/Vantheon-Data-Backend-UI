@@ -98,10 +98,22 @@ function agentEnv() {
 
 const quote = (a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : `"${a}"`);
 
-function agentArgs(spec, job) {
+// Claude agents get the command guard as a PreToolUse hook through --settings, so it
+// applies to every shell command they run without touching the user's own settings.
+function guardSettings(job) {
+  const guard = fwd(join(factoryDir, 'guard', 'guard.mjs'));
+  const p = join(jobDir(job.id), 'logs', 'guard-settings.json');
+  mkdirSync(dirname(p), { recursive: true });
+  const hook = { type: 'command', command: `node "${guard}"` };
+  writeFileSync(p, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [hook] }] } }, null, 2));
+  return fwd(p);
+}
+
+function agentArgs(spec, job, cfg) {
   const dir = jobDir(job.id);
   if (spec.provider === 'claude') {
     const a = ['-p', '--permission-mode', 'auto', '--add-dir', dir, '--add-dir', repo, '--output-format', 'text'];
+    if (cfg.guard !== false) a.push('--settings', guardSettings(job));
     if (spec.model) a.push('--model', spec.model);
     return [...a, ...spec.extraArgs];
   }
@@ -136,7 +148,7 @@ function runAgent(cfg, job, role, context, logName) {
     'Work only as this role. Write your output file(s) with your file tools, then reply with one short line saying what you wrote.\n';
   mkdirSync(join(jobDir(job.id), 'logs'), { recursive: true });
   const logPath = join(jobDir(job.id), 'logs', `${logName}.log`);
-  const args = agentArgs(spec, job);
+  const args = agentArgs(spec, job, cfg);
   const out = openSync(logPath, 'w');
   writeFileSync(logPath, `$ ${spec.command} ${args.join(' ')}\n(${now()}, model ${spec.model || 'default'})\n\n`);
   const timeoutMs = (cfg.timeoutMinutes || 30) * 60_000;
@@ -413,6 +425,11 @@ function doctor() {
   check('git repo', () => git(['rev-parse', '--show-toplevel']));
   check('FACTORY.md filled in', () => { if (/^STATUS:\s*TEMPLATE/m.test(read(join(factoryDir, 'FACTORY.md')))) throw new Error('still the template: run factory-intake'); });
   check('base branch', () => baseBranch(cfg));
+  if (cfg.guard !== false) check('command guard', () => {
+    try { execFileSync(process.execPath, [join(factoryDir, 'guard', 'guard.mjs'), '--test'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { throw new Error(String(e.stdout || e.message).trim().split('\n').slice(-1)[0]); }
+    return 'on for Claude agents (blocks push, deploy, publish, data and disk wipes)';
+  });
   for (const p of used) {
     const cmd = cfg.providers[p]?.command || p;
     check(`${p} installed`, () => run(`${cmd} --version`));

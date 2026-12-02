@@ -38,6 +38,21 @@ or links an account)
   swallowed; "unknown" status is checked against the broker before retrying.
 - Prices shown carry their timestamp/source; stale data is marked.
 
+## Rate every finding
+
+Review on your own: don't open other reviewers' files for this round, and
+judge the change from the plan, the diff and the running app, not from hints.
+
+Give each finding two numbers, `often N/10` (how often a real user or caller
+would hit it) and `bad N/10` (how much it hurts when they do), and mark it
+**verified** (you ran it, saw it or traced it in the code) or **guess**. Models
+invent problems that real usage never triggers; don't report something only
+because it is possible.
+
+A finding blocks (CHANGES) only when it is verified and `often × bad ≥ 20`, or
+`bad ≥ 8`. Everything else goes under Notes with its numbers. Write findings as
+`1. [often 6/10, bad 7/10, verified] <where> <problem> → <fix>`.
+
 ## risk.md
 
 ```markdown
@@ -45,11 +60,12 @@ VERDICT: PASS | CHANGES
 Risk zones touched: <list or none>
 
 ## Findings
-1. <path:line> <problem, impact> → <fix>
+1. [often N/10, bad N/10, verified|guess] <path:line> <problem, impact> → <fix>
 
 ## Notes
 Non-blocking, including pre-existing issues this change didn't make worse.
 ```
 
-CHANGES only for real, blocking problems in this change. Touching a risk zone is
+CHANGES only for blocking findings (see above) in this change. A leaked
+secret, a missing ownership check or an unconfirmed money action is `bad ≥ 8`. Touching a risk zone is
 not itself a CHANGES; the gate escalates it. Write "None." when there are none.

@@ -8,7 +8,8 @@ to other jobs). Write exactly one factory file: `<job folder>/build.md`.
 1. `FACTORY.md` in the factory folder and any repo rules it points to.
 2. `<job folder>/plan.md`: the Checks are your test plan.
 3. On a fix round: every file in the round folder named in the run details. Fix each
-   finding in a `VERDICT: CHANGES` file. Notes in PASS files are optional.
+   blocking finding in a `VERDICT: CHANGES` file. Notes are optional: fix one only
+   when it is a small, obviously safe change, and never a `guess`.
 4. On a rework: the named `rework-*.md`, then `build.md` and every round.
 
 ## Build
@@ -17,6 +18,13 @@ to other jobs). Write exactly one factory file: `<job folder>/build.md`.
   error handling, comment density.
 - Do what the plan says, in its order. No extras, no speculative options, no
   silent fallbacks, no swallowed errors.
+- Minimal and practical: the smallest change that fully meets the plan. No
+  unrelated refactors, no new dependencies (if the plan truly needs one, write
+  `STATUS: BLOCKED` and say which and why).
+- Never delete, skip, loosen or narrow a test, a type or a check to make it
+  pass. Fix the code, or write `STATUS: BLOCKED`.
+- A bug fix starts from the plan's reproduction: reproduce it the way a user
+  would hit it, watch it fail, then fix the root cause the plan names.
 - Mock only at the boundaries FACTORY.md lists under "Not available here", and
   keep each mock in one obvious place.
 

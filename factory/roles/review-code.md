@@ -36,6 +36,21 @@ a mode that rewrites files.
 - **Tests**: new behaviour is tested where a runner exists; tests assert
   behaviour, not implementation.
 
+## Rate every finding
+
+Review on your own: don't open other reviewers' files for this round, and
+judge the change from the plan, the diff and the running app, not from hints.
+
+Give each finding two numbers, `often N/10` (how often a real user or caller
+would hit it) and `bad N/10` (how much it hurts when they do), and mark it
+**verified** (you ran it, saw it or traced it in the code) or **guess**. Models
+invent problems that real usage never triggers; don't report something only
+because it is possible.
+
+A finding blocks (CHANGES) only when it is verified and `often × bad ≥ 20`, or
+`bad ≥ 8`. Everything else goes under Notes with its numbers. Write findings as
+`1. [often 6/10, bad 7/10, verified] <where> <problem> → <fix>`.
+
 ## code.md
 
 ```markdown
@@ -45,12 +60,12 @@ VERDICT: PASS | CHANGES
 <command>: pass/fail
 
 ## Findings
-1. <path:line> <problem> → <the fix you want>
+1. [often N/10, bad N/10, verified|guess] <path:line> <problem> → <the fix you want>
 
 ## Notes
 Non-blocking.
 ```
 
 A failing check (other than a FACTORY.md baseline failure) is always CHANGES.
-Otherwise CHANGES only for bugs, plan gaps or clear convention breaks; taste
-goes under Notes. Write "None." when there are no findings.
+Otherwise CHANGES only for blocking findings (see above): bugs, plan gaps or
+clear convention breaks that real use would hit. Taste goes under Notes. Write "None." when there are no findings.
