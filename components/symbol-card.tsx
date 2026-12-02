@@ -31,6 +31,7 @@ export function SymbolCard({ view }: { view: SymbolView }) {
         <span>
           {quote.source} · {new Date(quote.asOf).toLocaleTimeString()}
         </span>
+        {quote.marketOpen === false && <span>Market closed</span>}
         {view.stale && <span className="rounded-full border border-down px-2 text-down">Stale</span>}
       </div>
     </div>
