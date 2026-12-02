@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { loadConfig } from './config';
+import { buildApp } from './server';
+
+// Next's types make NODE_ENV required on ProcessEnv.
+const env = (vars: Record<string, string> = {}) => ({ NODE_ENV: 'test' as const, ...vars });
+
+describe('loadConfig', () => {
+  it('treats empty Alpaca keys as missing', () => {
+    const config = loadConfig(env({ ALPACA_API_KEY_ID: '', ALPACA_API_SECRET_KEY: '' }));
+    expect(config.ALPACA_API_KEY_ID).toBeUndefined();
+    expect(config.ALPACA_API_SECRET_KEY).toBeUndefined();
+  });
+  it('keeps keys that are set', () => {
+    expect(loadConfig(env({ ALPACA_API_KEY_ID: 'id', ALPACA_API_SECRET_KEY: 'secret' })).ALPACA_API_KEY_ID).toBe('id');
+  });
+});
+
+describe('provider selection', () => {
+  for (const [label, vars] of [
+    ['missing', {}],
+    ['empty', { ALPACA_API_KEY_ID: '', ALPACA_API_SECRET_KEY: '' }],
+    ['half set', { ALPACA_API_KEY_ID: 'id' }],
+  ] as const) {
+    it(`serves fixtures when the keys are ${label}`, async () => {
+      const app = await buildApp({ config: loadConfig(env(vars)) });
+      const res = await app.inject('/api/symbols/NVDA');
+      expect(res.statusCode).toBe(200);
+      expect(res.json().quote.source).toBe('fixture');
+    });
+  }
+  it('chat replies carry the same source as the symbols route', async () => {
+    const app = await buildApp({ config: loadConfig(env()) });
+    const view = (await app.inject('/api/symbols/NVDA')).json();
+    const chat = (
+      await app.inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' } })
+    ).json();
+    expect(chat.view.quote.source).toBe(view.quote.source);
+  });
+});
