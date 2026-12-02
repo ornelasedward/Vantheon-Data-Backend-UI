@@ -19,6 +19,7 @@ import { conversationRoutes } from './routes/conversations';
 import { symbolRoutes } from './routes/symbols';
 import { createChatService } from './services/chat';
 import { createConversationsService } from './services/conversations';
+import { createDailyBarsService } from './services/daily-bars';
 import { createSymbolsService } from './services/symbols';
 
 // Live Alpaca (IEX) for stocks when both keys are set, crypto stays on fixtures; otherwise fixtures only.
@@ -64,7 +65,7 @@ export async function buildApp(
   if (!deps.db) app.addHook('onClose', async () => db.close());
   try {
     const { total } = migrate(db);
-    checkSchema(db, ['conversations', 'messages', 'schema_migrations']);
+    checkSchema(db, ['conversations', 'messages', 'daily_bars', 'daily_bar_spans', 'schema_migrations']);
     app.log.info(`database: ${deps.db ? 'injected' : resolveDatabasePath(config.DATABASE_PATH)} (${total} migrations)`);
   } catch (err) {
     await app.close();
@@ -80,11 +81,14 @@ export async function buildApp(
     reply.header('cache-control', 'no-store');
     return { status: 'ok' };
   });
+  const provider = deps.provider ?? pickProvider(app, config, now);
+  // Closed daily bars persist in SQLite when the provider has history (Alpaca equities); fixtures stay in memory.
   const symbols = createSymbolsService(
-    deps.provider ?? pickProvider(app, config, now),
+    provider,
     deps.store ??
       new MemoryCacheStore(Date.now, { maxEntries: config.CACHE_MAX_ENTRIES, lastGoodMaxEntries: config.LAST_GOOD_MAX_ENTRIES }),
     now,
+    provider.dailyHistory && createDailyBarsService(db, provider.dailyHistory, now),
   );
   await app.register(symbolRoutes, {
     prefix: '/api/symbols',
