@@ -9,6 +9,10 @@ export function reply(message: string): AgentReply {
   if (!symbol) return { text: "I can look up a stock or crypto price. Try “how is NVDA doing?”" };
   const quote = getQuote(symbol);
   if (!quote) return { text: `I couldn't find ${symbol}.` };
+  return { text: describeQuote(quote), quote, view: getSymbolView(symbol) ?? undefined };
+}
+
+export function describeQuote(quote: Quote): string {
   const dir = quote.changePct24h >= 0 ? 'up' : 'down';
-  return { text: `${quote.name} is ${dir} ${Math.abs(quote.changePct24h).toFixed(2)}% today.`, quote, view: getSymbolView(symbol) ?? undefined };
+  return `${quote.name} is ${dir} ${Math.abs(quote.changePct24h).toFixed(2)}% today.`;
 }

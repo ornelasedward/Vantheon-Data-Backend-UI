@@ -17,8 +17,10 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
     try {
       result = await cached(store, key, ttlSeconds, load);
     } catch (err) {
-      if (err instanceof UpstreamError)
-        throw new ApiError(502, `${provider.name.toUpperCase()}_UPSTREAM`, `${provider.name} provider failed`);
+      if (err instanceof UpstreamError) {
+        const name = err.provider ?? provider.name;
+        throw new ApiError(502, `${name.toUpperCase()}_UPSTREAM`, `${name} provider failed`);
+      }
       throw err;
     }
     if (result.value === null) throw new ApiError(404, 'SYMBOL_NOT_FOUND', `Unknown symbol ${symbol}`);

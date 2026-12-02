@@ -12,6 +12,8 @@ export const Quote = z.object({
   asOf: z.string(),
   source: z.string(),
   delayed: z.boolean(),
+  // Equities only; fixture quotes leave it unset.
+  marketOpen: z.boolean().optional(),
 });
 export type Quote = z.infer<typeof Quote>;
 

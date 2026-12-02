@@ -1,15 +1,28 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from '@fastify/cors';
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { MemoryCacheStore, type CacheStore } from './cache/store';
 import { loadConfig, type Config } from './config';
 import { registerErrorHandler } from './errors';
+import { createAlpacaProvider } from './providers/alpaca';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
+import { createRouterProvider } from './providers/router';
 import { chatRoutes } from './routes/chat';
 import { symbolRoutes } from './routes/symbols';
 import { createChatService } from './services/chat';
 import { createSymbolsService } from './services/symbols';
+
+// Live Alpaca (IEX) for stocks when both keys are set, crypto stays on fixtures; otherwise fixtures only.
+function pickProvider(app: FastifyInstance, config: Config): MarketProvider {
+  const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = config;
+  if (!keyId || !secretKey) {
+    app.log.info('market data: fixture (no Alpaca keys)');
+    return fixtureProvider;
+  }
+  app.log.info('market data: alpaca-iex');
+  return createRouterProvider(createAlpacaProvider({ keyId, secretKey }));
+}
 
 export async function buildApp(deps: { provider?: MarketProvider; store?: CacheStore; config?: Config } = {}) {
   const config = deps.config ?? loadConfig();
@@ -23,11 +36,9 @@ export async function buildApp(deps: { provider?: MarketProvider; store?: CacheS
     reply.header('cache-control', 'no-store');
     return { status: 'ok' };
   });
-  await app.register(symbolRoutes, {
-    prefix: '/api/symbols',
-    service: createSymbolsService(deps.provider ?? fixtureProvider, deps.store ?? new MemoryCacheStore()),
-  });
-  await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService() });
+  const symbols = createSymbolsService(deps.provider ?? pickProvider(app, config), deps.store ?? new MemoryCacheStore());
+  await app.register(symbolRoutes, { prefix: '/api/symbols', service: symbols });
+  await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols) });
 
   return app;
 }
