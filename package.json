@@ -1,5 +1,5 @@
 {
-  "name": "market-chat-practice",
+  "name": "market-chat-demo",
   "private": true,
   "scripts": {
     "dev": "next dev",
