@@ -1,3 +1,4 @@
+import assets from './assets.json';
 import bars1Day from './bars-1day.json';
 import barsEmpty from './bars-empty.json';
 import bars5MinPage1 from './bars-5min-page1.json';
@@ -27,7 +28,11 @@ function synthDailyBars(start: string, end = '2026-12-01') {
   return { bars: { NVDA: bars }, next_page_token: null };
 }
 
+// AMD answers with NVDA's recorded data under its own symbol, so a non-fixture stock has a card.
+const asSymbol = (body: unknown, symbol: string) => JSON.parse(JSON.stringify(body).replaceAll('"NVDA"', `"${symbol}"`));
+
 // Fake Alpaca: answers from the recorded JSON by path, timeframe and page token; records every request.
+// `/v2/assets` (Trading API, any host) serves assets.json.
 // `synthDaily`: NVDA 1Day requests get synthDailyBars for their start..end instead of the recorded three bars.
 // Used by the provider and service tests and by scripts/cache-evals.ts (offline).
 export function fakeAlpaca(opts: { synthDaily?: boolean } = {}) {
@@ -35,14 +40,16 @@ export function fakeAlpaca(opts: { synthDaily?: boolean } = {}) {
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     requests.push({ url, headers: init?.headers as Record<string, string> });
+    if (url.pathname === '/v2/assets') return json(assets);
     const symbols = url.searchParams.get('symbols');
-    if (url.pathname === '/v2/stocks/snapshots') return json(symbols === 'NVDA' ? snapshotsNvda : {});
-    if (symbols !== 'NVDA') return json(barsEmpty);
+    if (symbols !== 'NVDA' && symbols !== 'AMD') return json(url.pathname === '/v2/stocks/snapshots' ? {} : barsEmpty);
+    const as = (body: unknown) => json(asSymbol(body, symbols));
+    if (url.pathname === '/v2/stocks/snapshots') return as(snapshotsNvda);
     if (url.searchParams.get('timeframe') === '5Min')
-      return json(url.searchParams.get('page_token') ? bars5MinPage2 : bars5MinPage1);
+      return as(url.searchParams.get('page_token') ? bars5MinPage2 : bars5MinPage1);
     if (opts.synthDaily && url.searchParams.get('timeframe') === '1Day')
-      return json(synthDailyBars(url.searchParams.get('start')!, url.searchParams.get('end') ?? undefined));
-    return json(bars1Day);
+      return as(synthDailyBars(url.searchParams.get('start')!, url.searchParams.get('end') ?? undefined));
+    return as(bars1Day);
   };
   return { fetch, requests };
 }
