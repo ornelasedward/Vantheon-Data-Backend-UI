@@ -1,18 +1,21 @@
 import { isIP } from 'node:net';
 import type { FastifyRequest } from 'fastify';
+import type { Config } from './config';
 
-// The visitor's address for per-IP rate limits. With trustProxy set and the TCP peer a local proxy
-// (loopback or private: cloudflared, nginx in Docker), CF-Connecting-IP wins, then the first
-// X-Forwarded-For entry; a header that doesn't parse falls through. Otherwise the peer itself.
-// The first X-Forwarded-For entry is client-controlled when the proxy appends: behind Cloudflare
-// CF-Connecting-IP is always set, so that path is only reached behind another proxy.
-export function clientIp(request: FastifyRequest, trustProxy: boolean): string {
+// The visitor's address for per-IP rate limits, by TRUST_PROXY mode (the visitor address our proxy saw):
+// - cloudflare: CF-Connecting-IP only (set by Cloudflare), else the socket address.
+// - nginx: X-Real-IP (set by our nginx), else the LAST X-Forwarded-For entry (the hop nginx appended),
+//   else the socket address.
+// - off: the socket address; forwarding headers are ignored.
+// The first X-Forwarded-For entry is client-controlled, so no mode reads it. A header value that doesn't
+// parse as an IP falls through to the next source.
+export function clientIp(request: FastifyRequest, trustProxy: Config['TRUST_PROXY']): string {
   const peer = normalise(request.ip);
-  if (!trustProxy || !isLocalPeer(peer)) return peer;
-  const cf = parse(header(request, 'cf-connecting-ip'));
-  if (cf) return cf;
-  const forwarded = parse(header(request, 'x-forwarded-for')?.split(',', 1)[0]);
-  return forwarded ?? peer;
+  if (trustProxy === 'cloudflare') return parse(header(request, 'cf-connecting-ip')) ?? peer;
+  if (trustProxy === 'nginx') {
+    return parse(header(request, 'x-real-ip')) ?? parse(header(request, 'x-forwarded-for')?.split(',').at(-1)) ?? peer;
+  }
+  return peer;
 }
 
 function header(request: FastifyRequest, name: string): string | undefined {
@@ -29,13 +32,4 @@ function parse(value: string | undefined): string | undefined {
 function normalise(ip: string): string {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
   return mapped ? mapped[1] : ip.toLowerCase();
-}
-
-function isLocalPeer(ip: string): boolean {
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  }
-  // Loopback, unique local (fc00::/7), link-local (fe80::/10).
-  return ip === '::1' || /^f[cd][0-9a-f]{2}:/.test(ip) || /^fe[89ab][0-9a-f]:/.test(ip);
 }

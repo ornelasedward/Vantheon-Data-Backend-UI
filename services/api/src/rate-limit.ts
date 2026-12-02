@@ -1,12 +1,13 @@
 import type { RateLimitOptions } from '@fastify/rate-limit';
 import { clientIp } from './client-ip';
+import type { Config } from './config';
 import { ApiError } from './errors';
 
 // The one named inbound policy for /api/symbols/*: fixed 1-minute window per client IP, no queue.
-// Keyed by the visitor's IP (clientIp): behind a local proxy with TRUST_PROXY set, the forwarded address.
+// Keyed by the visitor's IP (clientIp): the address our proxy saw, per the TRUST_PROXY mode.
 export const SYMBOLS_POLICY = 'symbols-per-ip';
 
-export function symbolsRateLimit(perMinute: number, trustProxy: boolean): RateLimitOptions {
+export function symbolsRateLimit(perMinute: number, trustProxy: Config['TRUST_PROXY']): RateLimitOptions {
   return {
     max: perMinute,
     timeWindow: 60_000,

@@ -16,9 +16,12 @@ export const Config = z.object({
   DATABASE_PATH: z.string().default('services/api/data/market-chat.db'),
   // Requests per client IP per minute across /api/symbols/* (one named policy, see rate-limit.ts).
   RATE_LIMIT_SYMBOLS_PER_MINUTE: z.coerce.number().int().positive().default(120),
-  // Set behind a local proxy (cloudflared, nginx): the rate-limit key comes from CF-Connecting-IP or
-  // X-Forwarded-For when the TCP peer is loopback/private (see client-ip.ts). Empty counts as unset.
-  TRUST_PROXY: z.preprocess((v) => (v === '' ? undefined : v), z.stringbool().default(false)),
+  // Where the rate-limit key comes from (see client-ip.ts): off = the socket address, cloudflare =
+  // CF-Connecting-IP, nginx = X-Real-IP or the last X-Forwarded-For entry. Empty counts as unset.
+  TRUST_PROXY: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.enum(['off', 'cloudflare', 'nginx'], { error: 'TRUST_PROXY must be off, cloudflare or nginx' }).default('off'),
+  ),
   // Size caps for the in-memory cache and its last-good map (least recently used evicted).
   CACHE_MAX_ENTRIES: z.coerce.number().int().positive().default(2000),
   LAST_GOOD_MAX_ENTRIES: z.coerce.number().int().positive().default(2000),

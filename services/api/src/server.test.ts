@@ -17,7 +17,7 @@ const config = {
   CORS_ORIGIN: 'http://localhost:3000',
   DATABASE_PATH: ':memory:',
   RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
-  TRUST_PROXY: false,
+  TRUST_PROXY: 'off' as const,
   CACHE_MAX_ENTRIES: 2000,
   LAST_GOOD_MAX_ENTRIES: 2000,
 };
@@ -410,18 +410,35 @@ describe('rate limit on /api/symbols/*', () => {
     });
     expect(chat.statusCode).not.toBe(429);
   });
-  it('rate limit is per visitor behind a proxy', async () => {
-    const visitor = (a: Awaited<ReturnType<typeof app>>, ip: string) =>
-      a.inject({ url: '/api/symbols/NVDA', remoteAddress: '127.0.0.1', headers: { 'cf-connecting-ip': ip } });
-    const behindProxy = await app({ config: { ...config, RATE_LIMIT_SYMBOLS_PER_MINUTE: 3, TRUST_PROXY: true } });
-    for (let i = 0; i < 3; i++) expect((await visitor(behindProxy, '5.5.5.5')).statusCode).toBe(200);
-    expect((await visitor(behindProxy, '5.5.5.5')).statusCode).toBe(429);
-    expect((await visitor(behindProxy, '6.6.6.6')).statusCode).toBe(200);
+  it('rate limit is per visitor behind a proxy, and spoofed headers do not open a fresh bucket', async () => {
+    const limited = (trustProxy: 'off' | 'cloudflare' | 'nginx') =>
+      app({ config: { ...config, RATE_LIMIT_SYMBOLS_PER_MINUTE: 3, TRUST_PROXY: trustProxy } });
+    const visitor = (a: Awaited<ReturnType<typeof app>>, peer: string, headers: Record<string, string>) =>
+      a.inject({ url: '/api/symbols/NVDA', remoteAddress: peer, headers });
 
-    const direct = await app({ config: { ...config, RATE_LIMIT_SYMBOLS_PER_MINUTE: 3, TRUST_PROXY: false } });
-    for (let i = 0; i < 3; i++) expect((await visitor(direct, '5.5.5.5')).statusCode).toBe(200);
-    expect((await visitor(direct, '5.5.5.5')).statusCode).toBe(429);
-    expect((await visitor(direct, '6.6.6.6')).statusCode).toBe(429);
+    // cloudflare: per CF-Connecting-IP; a spoofed X-Forwarded-For / X-Real-IP is ignored.
+    const cf = await limited('cloudflare');
+    for (const spoof of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) {
+      expect((await visitor(cf, '127.0.0.1', { 'cf-connecting-ip': '5.5.5.5', 'x-forwarded-for': spoof, 'x-real-ip': spoof })).statusCode).toBe(200);
+    }
+    expect((await visitor(cf, '127.0.0.1', { 'cf-connecting-ip': '5.5.5.5', 'x-forwarded-for': '4.4.4.4' })).statusCode).toBe(429);
+    expect((await visitor(cf, '127.0.0.1', { 'cf-connecting-ip': '6.6.6.6' })).statusCode).toBe(200);
+
+    // nginx: per X-Real-IP / last X-Forwarded-For; changing the first entry or CF-Connecting-IP does not help.
+    const nginx = await limited('nginx');
+    for (const spoof of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) {
+      expect((await visitor(nginx, '172.18.0.2', { 'x-forwarded-for': `${spoof}, 5.5.5.5`, 'cf-connecting-ip': spoof })).statusCode).toBe(200);
+    }
+    expect((await visitor(nginx, '172.18.0.2', { 'x-forwarded-for': '4.4.4.4, 5.5.5.5' })).statusCode).toBe(429);
+    expect((await visitor(nginx, '172.18.0.2', { 'x-real-ip': '5.5.5.5' })).statusCode).toBe(429);
+    expect((await visitor(nginx, '172.18.0.2', { 'x-real-ip': '6.6.6.6' })).statusCode).toBe(200);
+
+    // off: one bucket per socket address, whatever the headers say.
+    const off = await limited('off');
+    for (const ip of ['5.5.5.5', '6.6.6.6', '7.7.7.7']) {
+      expect((await visitor(off, '127.0.0.1', { 'cf-connecting-ip': ip, 'x-real-ip': ip, 'x-forwarded-for': ip })).statusCode).toBe(200);
+    }
+    expect((await visitor(off, '127.0.0.1', { 'cf-connecting-ip': '8.8.8.8' })).statusCode).toBe(429);
   });
   it('allows 120 per minute by default and rejects the 121st', async () => {
     const a = await app();

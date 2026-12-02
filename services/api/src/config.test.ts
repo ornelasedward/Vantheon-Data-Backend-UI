@@ -26,12 +26,15 @@ describe('loadConfig', () => {
     const custom = loadConfig(env({ RATE_LIMIT_SYMBOLS_PER_MINUTE: '30', CACHE_MAX_ENTRIES: '50', LAST_GOOD_MAX_ENTRIES: '60' }));
     expect([custom.RATE_LIMIT_SYMBOLS_PER_MINUTE, custom.CACHE_MAX_ENTRIES, custom.LAST_GOOD_MAX_ENTRIES]).toEqual([30, 50, 60]);
   });
-  it('defaults TRUST_PROXY to false, treats empty as false, and parses true/false', () => {
-    expect(loadConfig(env()).TRUST_PROXY).toBe(false);
-    expect(loadConfig(env({ TRUST_PROXY: '' })).TRUST_PROXY).toBe(false);
-    expect(loadConfig(env({ TRUST_PROXY: 'true' })).TRUST_PROXY).toBe(true);
-    expect(loadConfig(env({ TRUST_PROXY: 'false' })).TRUST_PROXY).toBe(false);
-    expect(() => loadConfig(env({ TRUST_PROXY: 'maybe' }))).toThrow();
+  it('defaults TRUST_PROXY to off, treats empty as off, and takes off/cloudflare/nginx', () => {
+    expect(loadConfig(env()).TRUST_PROXY).toBe('off');
+    expect(loadConfig(env({ TRUST_PROXY: '' })).TRUST_PROXY).toBe('off');
+    for (const mode of ['off', 'cloudflare', 'nginx']) expect(loadConfig(env({ TRUST_PROXY: mode })).TRUST_PROXY).toBe(mode);
+  });
+  it('fails fast on an unknown TRUST_PROXY with a clear message', () => {
+    for (const value of ['true', 'maybe', 'Cloudflare']) {
+      expect(() => loadConfig(env({ TRUST_PROXY: value }))).toThrow('TRUST_PROXY must be off, cloudflare or nginx');
+    }
   });
   for (const name of ['RATE_LIMIT_SYMBOLS_PER_MINUTE', 'CACHE_MAX_ENTRIES', 'LAST_GOOD_MAX_ENTRIES']) {
     it(`fails fast on ${name}=0 or abc`, () => {
