@@ -10,7 +10,7 @@ import { createRouterProvider } from '../providers/router';
 import { openDatabase } from '../db/client';
 import { migrate } from '../db/migrate';
 import { createDailyBarsService } from './daily-bars';
-import { createSymbolsService } from './symbols';
+import { createSymbolsService, SNAPSHOT_TTL } from './symbols';
 
 const SECOND = 1000;
 const HOUR = 3_600_000;
@@ -34,8 +34,8 @@ function setup(provider: MarketProvider, iso: string) {
 }
 
 // Alpaca on the recorded JSON, counting HTTP requests through onCall. A switch fails the snapshot endpoint.
-function recordedAlpaca(clock: { t: number }) {
-  const fake = fakeAlpaca();
+function recordedAlpaca(clock: { t: number }, symbols?: string[]) {
+  const fake = fakeAlpaca({ symbols });
   const paths: string[] = [];
   const state = { failSnapshots: false };
   const fetch = async (input: string | URL | Request, init?: RequestInit) =>
@@ -214,6 +214,29 @@ describe('symbols service: failures', () => {
     expect(err).toMatchObject({ status: 502, code: 'ALPACA_UPSTREAM' });
   });
 
+  it('a failed batch serves last-good per symbol', async () => {
+    const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
+    const five = ['NVDA', 'AMD', 'AAPL', 'MSFT', 'TSLA'];
+    const { provider, paths, state } = recordedAlpaca(clock, five);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    await Promise.all(five.map((s) => service.getSnapshot(s)));
+    clock.t += (SNAPSHOT_TTL + 1) * SECOND;
+    state.failSnapshots = true;
+    const reads = await Promise.all(five.map((s) => service.getSnapshot(s)));
+    expect(reads.map((r) => [r.value.quote.symbol, r.stale])).toEqual(five.map((s) => [s, true]));
+    expect(paths).toEqual(['/v2/stocks/snapshots', '/v2/stocks/snapshots']);
+  });
+
+  it('a missing symbol is null, the rest resolve: 404 for it alone', async () => {
+    const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
+    const { provider, paths } = recordedAlpaca(clock);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    const [nvda, zzzz, amd] = await Promise.all(['NVDA', 'ZZZZ', 'AMD'].map((s) => service.getSnapshot(s).catch((e) => e)));
+    expect([nvda.value.quote.symbol, amd.value.quote.symbol]).toEqual(['NVDA', 'AMD']);
+    expect(zzzz).toMatchObject({ status: 404, code: 'SYMBOL_NOT_FOUND' });
+    expect(paths).toEqual(['/v2/stocks/snapshots']);
+  });
+
   it('throws 404 SYMBOL_NOT_FOUND when a piece is missing', async () => {
     const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
     const { provider } = recordedAlpaca(clock);
@@ -346,6 +369,16 @@ describe('symbols service: stored daily history', () => {
       await service.getBars('NVDA', range);
     }
     expect(barsCalls()).toBe(1);
+  });
+
+  it('range tabs in any order make one history fill', async () => {
+    for (const order of [['1M', '3M', 'YTD', '1Y'], ['YTD', '1M', '1Y', '3M']] as const) {
+      const { service, barsCalls } = storedHistory('2026-12-01T15:00:00Z');
+      const first: Record<string, string> = {};
+      for (const range of order) first[range] = day((await service.getBars('NVDA', range))[0].t);
+      expect(barsCalls()).toBe(1);
+      expect(first).toEqual({ '1M': '2026-11-02', '3M': '2026-08-31', YTD: '2026-01-02', '1Y': '2025-12-01' });
+    }
   });
 
   it('takes prevClose from the snapshot previous daily bar', async () => {

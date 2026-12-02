@@ -178,6 +178,79 @@ describe('alpaca provider: budget', () => {
   });
 });
 
+describe('alpaca provider: batching', () => {
+  const FIVE = ['NVDA', 'AMD', 'AAPL', 'MSFT', 'TSLA'];
+
+  it('five concurrent snapshot reads make one HTTP call', async () => {
+    const { fetch, requests } = fakeAlpaca({ symbols: FIVE });
+    const p = provider(fetch);
+    const snaps = await Promise.all(FIVE.map((s) => p.getSnapshot(s)));
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url.pathname).toBe('/v2/stocks/snapshots');
+    expect(requests[0].url.searchParams.get('symbols')!.split(',').sort()).toEqual([...FIVE].sort());
+    expect(snaps.map((s) => s?.quote.symbol)).toEqual(FIVE);
+    expect(snaps.every((s) => s?.quote.price === 156.75)).toBe(true);
+  });
+  it('five concurrent 1D bars reads make one call', async () => {
+    const { fetch, requests } = fakeAlpaca({ symbols: FIVE });
+    const p = provider(fetch);
+    const bars = await Promise.all(FIVE.map((s) => p.getBars(s, '1D')));
+    // One request and its second page, both for all five symbols.
+    expect(requests).toHaveLength(2);
+    for (const r of requests) {
+      expect(r.url.searchParams.get('timeframe')).toBe('5Min');
+      expect(r.url.searchParams.get('symbols')!.split(',').sort()).toEqual([...FIVE].sort());
+    }
+    for (const b of bars) {
+      expect(b?.map((x) => new Date(x.t).toISOString())).toEqual(['2026-12-01T14:30:00.000Z', '2026-12-01T14:35:00.000Z', '2026-12-01T20:55:00.000Z']);
+    }
+  });
+  it('a missing symbol is null, the rest resolve', async () => {
+    const { fetch, requests } = fakeAlpaca();
+    const p = provider(fetch);
+    const [nvda, zzzz, amd] = await Promise.all(['NVDA', 'ZZZZ', 'AMD'].map((s) => p.getSnapshot(s)));
+    expect([nvda?.quote.symbol, zzzz, amd?.quote.symbol]).toEqual(['NVDA', null, 'AMD']);
+    const [bars, none] = await Promise.all([p.getBars('NVDA', '1D'), p.getBars('ZZZZ', '1D')]);
+    expect(bars).toHaveLength(3);
+    expect(none).toBeNull();
+    expect(requests).toHaveLength(3);
+  });
+  it('one batch takes one budget token', async () => {
+    const { fetch, requests } = fakeAlpaca({ symbols: FIVE });
+    const calls: string[] = [];
+    const budget = createRateBudget({ perMinute: 1 });
+    const p = createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch, now: () => NOW, budget, onCall: (path) => calls.push(path) });
+    expect((await Promise.all(FIVE.map((s) => p.getSnapshot(s)))).every((s) => s !== null)).toBe(true);
+    const refused = await Promise.all(FIVE.map((s) => p.getSnapshot(s).catch((e) => e)));
+    expect(refused.every((e) => e instanceof BudgetExceededError)).toBe(true);
+    expect(calls).toEqual(['/v2/stocks/snapshots']);
+    expect(requests).toHaveLength(1);
+  });
+  it('a failed batch rejects every caller with the same UpstreamError', async () => {
+    const fetch = vi.fn().mockImplementation(async () => json({}, 500));
+    const p = provider(fetch);
+    const errors = await Promise.all(FIVE.map((s) => p.getSnapshot(s).catch((e) => e)));
+    expect(errors[0]).toBeInstanceOf(UpstreamError);
+    expect(errors.every((e) => e === errors[0])).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3); // one batch, retried twice
+  });
+  it('splits more than 100 symbols into chunks of 100', async () => {
+    const symbols = Array.from({ length: 250 }, (_, i) => `S${i}`);
+    const { fetch, requests } = fakeAlpaca({ symbols });
+    const p = provider(fetch);
+    const snaps = await Promise.all(symbols.map((s) => p.getSnapshot(s)));
+    expect(requests.map((r) => r.url.searchParams.get('symbols')!.split(',').length)).toEqual([100, 100, 50]);
+    expect(snaps.map((s) => s?.quote.symbol)).toEqual(symbols);
+  });
+  it('a read after the window starts a new batch', async () => {
+    const { fetch, requests } = fakeAlpaca();
+    const p = provider(fetch);
+    await p.getSnapshot('NVDA');
+    await p.getSnapshot('AMD');
+    expect(requests.map((r) => r.url.searchParams.get('symbols'))).toEqual(['NVDA', 'AMD']);
+  });
+});
+
 describe('alpaca assets provider', () => {
   const assets = (fetch: typeof globalThis.fetch) =>
     createAlpacaAssetsProvider({ keyId: 'k', secretKey: 's', baseUrl: 'https://paper-api.alpaca.markets', fetch });
