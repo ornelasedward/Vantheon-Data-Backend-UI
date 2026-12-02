@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QuoteCard } from '@/components/quote-card';
 import { SymbolCard } from '@/components/symbol-card';
 import { apiGet, apiPost } from '@/lib/api/client';
@@ -19,6 +19,7 @@ export default function ChatPage() {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
 
   // Reload the saved conversation. The greeting shows until it arrives; a 404 forgets the id,
   // any other failure keeps it for next time.
@@ -38,6 +39,12 @@ export default function ChatPage() {
     });
     return () => controller.abort();
   }, []);
+
+  // Keep the newest message in view: after a reply, while thinking, and after a reload restores the list.
+  useEffect(() => {
+    const list = listRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [messages, busy]);
 
   function remember(id: string | null) {
     if (id) localStorage.setItem(CONVERSATION_KEY, id);
@@ -70,7 +77,7 @@ export default function ChatPage() {
   return (
     <main className="mx-auto flex h-dvh max-w-md flex-col">
       <header className="border-b border-line px-4 py-3 font-semibold">Market Chat</header>
-      <ol className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+      <ol ref={listRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
         {messages.map((m, i) => (
           <li key={i} className={m.role === 'user' ? 'flex justify-end' : ''}>
             <div className={`max-w-[85%] rounded-2xl px-3 py-2 ${m.role === 'user' ? 'bg-accent text-white' : 'bg-panel'}`}>
