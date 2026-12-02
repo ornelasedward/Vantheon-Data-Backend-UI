@@ -1,11 +1,16 @@
+import { mkdtempSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
-import { describe, expect, it } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
 import { Candle, type Range } from '@/lib/candles';
 import { Conversation } from '@/lib/conversation';
 import { SymbolView } from '@/lib/symbol-view';
 import { MemoryCacheStore } from './cache/store';
+import { openDatabase } from './db/client';
 import { UpstreamError } from './errors';
-import { fakeAlpaca } from './providers/__fixtures__/alpaca/fake';
+import { fakeAlpaca, json } from './providers/__fixtures__/alpaca/fake';
 import { createAlpacaProvider } from './providers/alpaca';
 import { createRateBudget } from './providers/budget';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
@@ -453,24 +458,137 @@ describe('alpaca budget exhausted', () => {
   it('serves the last-good view as stale, and 502 ALPACA_UPSTREAM for a symbol with no last-good', async () => {
     const { c, store, now } = clock();
     const fake = fakeAlpaca();
-    // A cold NVDA view costs 3 calls: snapshot, 1M bars, 1Y bars.
-    const budget = createRateBudget({ perMinute: 3, now: () => c.t });
+    // A cold NVDA view costs 2 calls: snapshot, one year of daily bars (stored in SQLite).
+    const budget = createRateBudget({ perMinute: 2, now: () => c.t });
     const provider = createRouterProvider(createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch: fake.fetch, now, budget }));
     const a = await app({ provider, store, now });
     const warm = await a.inject('/api/symbols/NVDA');
     expect(warm.statusCode).toBe(200);
     expect(warm.json().stale).toBe(false);
-    expect(budget.used()).toBe(3);
+    expect(budget.used()).toBe(2);
 
     c.t += 5_000;
     const res = await a.inject('/api/symbols/NVDA');
     expect(res.statusCode).toBe(200);
     expect(SymbolView.parse(res.json()).stale).toBe(true);
-    expect(fake.requests).toHaveLength(3);
+    expect(fake.requests).toHaveLength(2);
 
     const cold = await a.inject('/api/symbols/AAPL');
     expect(cold.statusCode).toBe(502);
     expectErrorBody(cold.json(), 'ALPACA_UPSTREAM');
-    expect(fake.requests).toHaveLength(3);
+    expect(fake.requests).toHaveLength(2);
+  });
+});
+
+describe('history', () => {
+  const tmpDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const tempDbPath = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-history-'));
+    tmpDirs.push(dir);
+    return join(dir, 'api.sqlite');
+  };
+
+  // An API start: Alpaca on synthetic NVDA daily bars (a new fake each time), a fresh cache, its own clock.
+  // `failBars` answers the bars endpoint with HTTP 500 (retried, then UpstreamError).
+  async function start(iso: string, deps: { db?: DatabaseSync; databasePath?: string; failBars?: boolean } = {}) {
+    const c = { t: Date.parse(iso) };
+    const now = () => new Date(c.t);
+    const fake = fakeAlpaca({ synthDaily: true });
+    const bars: { url: URL }[] = [];
+    const fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname !== '/v2/stocks/bars') return fake.fetch(input, init);
+      bars.push({ url });
+      return deps.failBars ? json({ message: 'down' }, 500) : fake.fetch(input, init);
+    };
+    const provider = createRouterProvider(createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch, now }));
+    const a = await app({
+      provider,
+      store: new MemoryCacheStore(() => c.t),
+      now,
+      db: deps.db,
+      config: { ...config, DATABASE_PATH: deps.databasePath ?? ':memory:' },
+    });
+    return { a, c, barsRequests: () => bars };
+  }
+  const count = (db: DatabaseSync, table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+
+  it('history: a fresh API start serves 1M/3M/YTD/1Y from SQLite with zero Alpaca bars calls', async () => {
+    const databasePath = tempDbPath();
+    const first = await start('2026-12-01T15:00:00Z', { databasePath });
+    const warm = await first.a.inject('/api/symbols/NVDA?range=1Y');
+    expect(warm.statusCode).toBe(200);
+    expect(first.barsRequests()).toHaveLength(1);
+    await first.a.close();
+
+    const second = await start('2026-12-01T15:00:00Z', { databasePath });
+    const views: Record<string, Candle[]> = {};
+    for (const range of ['1M', '3M', 'YTD', '1Y']) {
+      const view = await second.a.inject(`/api/symbols/NVDA?range=${range}`);
+      const bars = await second.a.inject(`/api/symbols/NVDA/bars?range=${range}`);
+      expect([view.statusCode, bars.statusCode]).toEqual([200, 200]);
+      expect(SymbolView.parse(view.json()).bars).toEqual(bars.json());
+      views[range] = bars.json();
+    }
+    await second.a.close();
+    expect(second.barsRequests()).toHaveLength(0);
+    expect(views['1Y']).toEqual(SymbolView.parse(warm.json()).bars);
+    expect(views['1M'].length).toBeGreaterThan(15);
+  });
+
+  it('history: a gap fetches only the missing days', async () => {
+    const db = openDatabase(':memory:');
+    const before = await start('2026-11-21T15:00:00Z', { db }); // Sat: span through Fri 11-20
+    await before.a.inject('/api/symbols/NVDA?range=1Y');
+    await before.a.close();
+    expect(db.prepare("SELECT last_date FROM daily_bar_spans WHERE symbol = 'NVDA'").get()).toEqual({ last_date: '2026-11-20' });
+
+    const after = await start('2026-12-01T15:00:00Z', { db });
+    expect((await after.a.inject('/api/symbols/NVDA?range=1Y')).statusCode).toBe(200);
+    expect(after.barsRequests().map((r) => [r.url.searchParams.get('start'), r.url.searchParams.get('end')])).toEqual([
+      ['2026-11-21', '2026-11-30'],
+    ]);
+    const added = db.prepare("SELECT date FROM daily_bars WHERE symbol = 'NVDA' AND date > '2026-11-20' ORDER BY date").all();
+    expect(added.map((r) => r.date)).toEqual(['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-27', '2026-11-30']);
+    await after.a.inject('/api/symbols/NVDA?range=1Y');
+    await after.a.inject('/api/symbols/NVDA/bars?range=1M');
+    expect(after.barsRequests()).toHaveLength(1);
+  });
+
+  it('history: a failed gap fill serves SQLite as stale; with nothing stored it is 502', async () => {
+    const db = openDatabase(':memory:');
+    await (await start('2026-11-21T15:00:00Z', { db })).a.inject('/api/symbols/NVDA?range=1M');
+    const failing = await start('2026-12-01T15:00:00Z', { db, failBars: true });
+    const res = await failing.a.inject('/api/symbols/NVDA?range=1M');
+    expect(res.statusCode).toBe(200);
+    expect(SymbolView.parse(res.json()).stale).toBe(true);
+    expect(failing.barsRequests()).toHaveLength(3); // one fill, retried twice
+
+    const empty = await start('2026-12-01T15:00:00Z', { failBars: true });
+    const cold = await empty.a.inject('/api/symbols/NVDA?range=1M');
+    expect(cold.statusCode).toBe(502);
+    expectErrorBody(cold.json(), 'ALPACA_UPSTREAM');
+  });
+
+  it('history: an unknown symbol is 404 and writes nothing', async () => {
+    const db = openDatabase(':memory:');
+    const { a, barsRequests } = await start('2026-12-01T15:00:00Z', { db });
+    expect((await a.inject('/api/symbols/ZZZZ?range=YTD')).statusCode).toBe(404);
+    expect((await a.inject('/api/symbols/ZZZZ/bars?range=3M')).statusCode).toBe(404);
+    expect(barsRequests()).toHaveLength(0);
+    expect([count(db, 'daily_bars'), count(db, 'daily_bar_spans')]).toEqual([0, 0]);
+  });
+
+  it('history: fixture symbols answer 3M and YTD from memory', async () => {
+    const a = await app();
+    for (const url of ['/api/symbols/BTC?range=YTD', '/api/symbols/BTC?range=3M', '/api/symbols/NVDA/bars?range=YTD']) {
+      expect((await a.inject(url)).statusCode).toBe(200);
+    }
+    const res = await a.inject('/api/symbols/BTC/bars?range=3M');
+    expect(Candle.array().parse(res.json())).toHaveLength(92);
+    expect(res.headers['cache-control']).toBe('public, s-maxage=300, stale-while-revalidate=3600');
   });
 });

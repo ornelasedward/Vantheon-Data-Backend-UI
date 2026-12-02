@@ -7,6 +7,9 @@ import { createAlpacaProvider } from '../providers/alpaca';
 import { fakeAlpaca, json } from '../providers/__fixtures__/alpaca/fake';
 import { createFixtureProvider, fixtureProvider, type MarketProvider } from '../providers/fixture';
 import { createRouterProvider } from '../providers/router';
+import { openDatabase } from '../db/client';
+import { migrate } from '../db/migrate';
+import { createDailyBarsService } from './daily-bars';
 import { createSymbolsService } from './symbols';
 
 const SECOND = 1000;
@@ -299,5 +302,61 @@ describe('symbols service: live write-through', () => {
     expect(calls.snapshot).toBe(2);
     expect((await service.getSnapshot('NVDA')).value).toEqual(fresh);
     expect(fresh?.quote.price).toBe(182.4);
+  });
+});
+
+// Alpaca with synthetic NVDA daily bars and stored history in a fresh :memory: db.
+function storedHistory(iso: string) {
+  const clock = { t: Date.parse(iso) };
+  const now = () => new Date(clock.t);
+  const fake = fakeAlpaca({ synthDaily: true });
+  const provider = createRouterProvider(createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch: fake.fetch, now }));
+  const db = openDatabase(':memory:');
+  migrate(db);
+  const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), now, createDailyBarsService(db, provider.dailyHistory!, now));
+  const barsCalls = () => fake.requests.filter((r) => r.url.pathname === '/v2/stocks/bars').length;
+  return { clock, db, service, barsCalls };
+}
+
+const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+
+describe('symbols service: stored daily history', () => {
+  it('ends the daily series with the snapshot daily bar during a session, and never stores it', async () => {
+    const { db, service } = storedHistory('2026-12-01T15:00:00Z'); // Tue 10:00 New York
+    const view = await service.getView('NVDA', '1M');
+    expect(view.bars.at(-1)).toEqual({ t: Date.UTC(2026, 11, 1, 5), o: 157.14, h: 159.975, l: 155.61, c: 156.75, v: 4612926 });
+    expect(day(view.bars.at(-2)!.t)).toBe('2026-11-30');
+    expect((await service.getBars('NVDA', 'YTD')).at(-1)).toEqual(view.bars.at(-1));
+    expect(db.prepare("SELECT COUNT(*) AS n FROM daily_bars WHERE date >= '2026-12-01'").get()).toEqual({ n: 0 });
+  });
+
+  it('YTD starts on the first trading day of the year, 3M within 92 days', async () => {
+    const { service } = storedHistory('2026-12-01T15:00:00Z');
+    const ytd = await service.getView('NVDA', 'YTD');
+    expect(day(ytd.bars[0].t)).toBe('2026-01-02'); // Jan 1 is a holiday in the fake
+    const threeMonths = await service.getBars('NVDA', '3M');
+    expect(day(threeMonths[0].t)).toBe('2026-08-31'); // today − 92 days, a Monday
+  });
+
+  it('one year of history serves every daily range and the 52w stats with one bars call', async () => {
+    const { service, barsCalls } = storedHistory('2026-12-01T15:00:00Z');
+    await service.getView('NVDA', '1Y');
+    for (const range of ['1M', '3M', 'YTD', '1Y'] as const) {
+      await service.getView('NVDA', range);
+      await service.getBars('NVDA', range);
+    }
+    expect(barsCalls()).toBe(1);
+  });
+
+  it('takes prevClose from the snapshot previous daily bar', async () => {
+    const { service } = storedHistory('2026-12-01T15:00:00Z');
+    expect((await service.getView('NVDA', '1D')).prevClose).toBe(152.39);
+  });
+
+  it('keeps crypto on the in-memory fixture path', async () => {
+    const { db, service } = storedHistory('2026-12-01T15:00:00Z');
+    expect((await service.getView('BTC', 'YTD')).quote.source).toBe('fixture');
+    expect(await service.getBars('ETH', '3M')).toHaveLength(92);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM daily_bars').get()).toEqual({ n: 0 });
   });
 });

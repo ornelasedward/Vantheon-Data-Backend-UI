@@ -1,4 +1,4 @@
-const nyDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+const nyDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
 const nyClock = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
   weekday: 'short',
@@ -19,6 +19,25 @@ const nyWall = new Intl.DateTimeFormat('en-US', {
 
 const DAY_MS = 86_400_000;
 
+// The New York calendar date of an instant, 'YYYY-MM-DD'.
+export function nyDate(at: Date | number): string {
+  return nyDay.format(at);
+}
+
+// A 'YYYY-MM-DD' date moved by n calendar days.
+export function addDays(date: string, n: number): string {
+  return new Date(Date.parse(date) + n * DAY_MS).toISOString().slice(0, 10);
+}
+
+// Whether from..to (inclusive, 'YYYY-MM-DD') holds a Monday-Friday. No holiday calendar.
+export function hasWeekday(from: string, to: string): boolean {
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const weekday = new Date(d).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) return true;
+  }
+  return false;
+}
+
 // Regular session, weekdays 09:30-16:00 New York. No holiday calendar.
 export function isMarketOpen(at: Date): boolean {
   const parts = Object.fromEntries(nyClock.formatToParts(at).map((p) => [p.type, p.value]));
@@ -38,7 +57,7 @@ function openOn(year: number, month: number, day: number): number {
 
 // The next weekday 09:30 New York strictly after `at`. No holiday calendar.
 export function nextMarketOpen(at: Date): Date {
-  const [year, month, day] = nyDate.format(at).split('-').map(Number);
+  const [year, month, day] = nyDay.format(at).split('-').map(Number);
   for (let i = 0; ; i++) {
     const date = new Date(Date.UTC(year, month - 1, day) + i * DAY_MS);
     const weekday = date.getUTCDay();

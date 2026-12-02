@@ -179,8 +179,9 @@ describe('Alpaca budget (200/min, recorded JSON)', () => {
     const extra = alpaca.requests.length - before;
     record('10 warm views inside the 5 s snapshot TTL', '0 extra calls', `${extra} extra calls`, extra === 0);
   });
+  // Through the app a cold view costs 2 calls (snapshot + one year of daily bars kept in SQLite).
   it('budget refused for a warmed symbol serves the stale view', async () => {
-    const { clock, provider, store, now } = rig(3);
+    const { clock, provider, store, now } = rig(2);
     const app = await buildApp({ config, provider, store, now });
     const warm = await app.inject('/api/symbols/NVDA');
     clock.t += 5_000;
@@ -190,7 +191,7 @@ describe('Alpaca budget (200/min, recorded JSON)', () => {
     record('Budget used up, symbol warmed earlier', '200 then 200 stale: true', actual, res.statusCode === 200 && res.json().stale === true);
   });
   it('budget refused for a never-seen symbol is a 502', async () => {
-    const { provider, store, now } = rig(3);
+    const { provider, store, now } = rig(2);
     const app = await buildApp({ config, provider, store, now });
     await app.inject('/api/symbols/NVDA');
     const res = await app.inject('/api/symbols/TSLA');
@@ -203,7 +204,9 @@ describe('Alpaca budget (200/min, recorded JSON)', () => {
 describe('cache caps (2,000 entries each)', () => {
   it('400 symbols × 5 keys fit; the 401st symbol evicts the least recently used entry', async () => {
     const store = new MemoryCacheStore(() => START);
-    const keysFor = (s: string) => [keys.snapshot(s), ...Range.options.map((r) => keys.bars(s, r))];
+    // Five keys per symbol (the snapshot and four bars ranges), so 400 symbols fill the 2,000 cap exactly.
+    const ranges = ['1D', '1W', '1M', '1Y'] as const;
+    const keysFor = (s: string) => [keys.snapshot(s), ...ranges.map((r) => keys.bars(s, r))];
     for (let i = 0; i < 400; i++) for (const k of keysFor(`S${i}`)) await store.set(k, i, 3600);
     let present = 0;
     for (let i = 0; i < 400; i++) for (const k of keysFor(`S${i}`)) if ((await store.get(k)) !== undefined) present++;

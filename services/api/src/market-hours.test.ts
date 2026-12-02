@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isMarketOpen, nextMarketOpen } from './market-hours';
+import { addDays, hasWeekday, isMarketOpen, nextMarketOpen, nyDate } from './market-hours';
 
 describe('isMarketOpen', () => {
   it('is true only on weekdays 09:30-16:00 New York', () => {
@@ -35,5 +35,26 @@ describe('nextMarketOpen', () => {
     expect(next('2026-03-06T21:30:00Z')).toBe('2026-03-09T13:30:00.000Z');
     // Clocks go back Sun 2026-11-01: Fri open is 13:30Z (EDT), Mon open is 14:30Z (EST).
     expect(next('2026-10-30T21:00:00Z')).toBe('2026-11-02T14:30:00.000Z');
+  });
+});
+
+describe('nyDate, addDays, hasWeekday', () => {
+  it('nyDate is the New York calendar date', () => {
+    expect(nyDate(new Date('2026-12-01T15:00:00Z'))).toBe('2026-12-01');
+    expect(nyDate(new Date('2026-12-02T03:00:00Z'))).toBe('2026-12-01'); // 22:00 the evening before
+    expect(nyDate(Date.UTC(2026, 10, 30, 5))).toBe('2026-11-30'); // Alpaca daily bar t = NY midnight
+  });
+  it('addDays crosses months, years and DST without drifting', () => {
+    expect(addDays('2026-11-30', 1)).toBe('2026-12-01');
+    expect(addDays('2026-01-01', -1)).toBe('2025-12-31');
+    expect(addDays('2026-11-01', 1)).toBe('2026-11-02');
+    expect(addDays('2026-03-08', -92)).toBe('2025-12-06');
+  });
+  it('hasWeekday is false only for a span of Saturday and/or Sunday', () => {
+    expect(hasWeekday('2026-11-28', '2026-11-29')).toBe(false); // Sat-Sun
+    expect(hasWeekday('2026-11-29', '2026-11-29')).toBe(false); // Sun
+    expect(hasWeekday('2026-11-28', '2026-11-30')).toBe(true); // Sat-Mon
+    expect(hasWeekday('2026-11-26', '2026-11-26')).toBe(true); // Thanksgiving: no holiday calendar
+    expect(hasWeekday('2026-11-30', '2026-11-29')).toBe(false); // empty span
   });
 });

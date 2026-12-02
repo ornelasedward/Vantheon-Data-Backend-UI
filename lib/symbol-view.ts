@@ -11,6 +11,9 @@ export const SymbolView = z.object({
   range: Range,
   bars: z.array(Candle),
   stats: z.array(Stat),
+  // Previous session close, quote currency; same asOf and source as the quote. Optional only so views
+  // already stored in messages still parse; buildSymbolView always sets it.
+  prevClose: z.number().positive().optional(),
   summary: z.object({ text: z.string(), asOf: z.string(), model: z.literal('template') }),
   stale: z.boolean(),
 });
@@ -35,7 +38,7 @@ export function summarize(quote: Quote, stats: Stat[]): string {
 
 // One assembler for every source: the day range comes from the snapshot, the 52w range from 1Y bars.
 export function buildSymbolView(
-  s: { quote: Quote; dayHigh: number; dayLow: number; dayVolume: number },
+  s: { quote: Quote; dayHigh: number; dayLow: number; dayVolume: number; prevClose: number },
   range: Range,
   bars: Candle[],
   yearBars: Candle[],
@@ -55,6 +58,7 @@ export function buildSymbolView(
     range,
     bars,
     stats,
+    prevClose: s.prevClose,
     summary: { text: summarize(s.quote, stats), asOf: s.quote.asOf, model: 'template' },
     stale,
   });
@@ -69,5 +73,6 @@ export function getSymbolView(symbol: string, range: Range = '1M', now: Date = n
 
   const dayHigh = Math.max(...day.map((b) => b.h));
   const dayLow = Math.min(...day.map((b) => b.l));
-  return buildSymbolView({ quote, dayHigh, dayLow, dayVolume: day.reduce((sum, b) => sum + b.v, 0) }, range, bars, year);
+  const prevClose = quote.price / (1 + quote.changePct24h / 100);
+  return buildSymbolView({ quote, dayHigh, dayLow, dayVolume: day.reduce((sum, b) => sum + b.v, 0), prevClose }, range, bars, year);
 }
