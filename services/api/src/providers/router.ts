@@ -6,7 +6,7 @@ export function createRouterProvider(equity: MarketProvider, fallback: MarketPro
   const pick = (symbol: string) => (getQuote(symbol)?.assetClass === 'crypto' ? fallback : equity);
   return {
     name: equity.name,
-    getSymbolView: (symbol, range) => pick(symbol).getSymbolView(symbol, range),
+    getSnapshot: (symbol) => pick(symbol).getSnapshot(symbol),
     getBars: (symbol, range) => pick(symbol).getBars(symbol, range),
   };
 }

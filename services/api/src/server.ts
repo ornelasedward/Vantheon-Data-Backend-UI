@@ -8,24 +8,32 @@ import { registerErrorHandler } from './errors';
 import { createAlpacaProvider } from './providers/alpaca';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
 import { createRouterProvider } from './providers/router';
+import { createUpstreamCounter } from './providers/upstream-calls';
 import { chatRoutes } from './routes/chat';
 import { symbolRoutes } from './routes/symbols';
 import { createChatService } from './services/chat';
 import { createSymbolsService } from './services/symbols';
 
 // Live Alpaca (IEX) for stocks when both keys are set, crypto stays on fixtures; otherwise fixtures only.
-function pickProvider(app: FastifyInstance, config: Config): MarketProvider {
+// Every Alpaca HTTP call is logged with a running count ("upstream call", upstreamCalls).
+function pickProvider(app: FastifyInstance, config: Config, now: () => Date): MarketProvider {
   const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = config;
   if (!keyId || !secretKey) {
     app.log.info('market data: fixture (no Alpaca keys)');
     return fixtureProvider;
   }
   app.log.info('market data: alpaca-iex');
-  return createRouterProvider(createAlpacaProvider({ keyId, secretKey }));
+  const counter = createUpstreamCounter(app.log);
+  return createRouterProvider(
+    createAlpacaProvider({ keyId, secretKey, now, onCall: (path) => counter.record('alpaca', path) }),
+  );
 }
 
-export async function buildApp(deps: { provider?: MarketProvider; store?: CacheStore; config?: Config } = {}) {
+export async function buildApp(
+  deps: { provider?: MarketProvider; store?: CacheStore; config?: Config; now?: () => Date } = {},
+) {
   const config = deps.config ?? loadConfig();
+  const now = deps.now ?? (() => new Date());
   // Vitest sets NODE_ENV=test; keep test output readable.
   const app = Fastify({ logger: { level: process.env.NODE_ENV === 'test' ? 'silent' : 'info' } });
 
@@ -36,7 +44,11 @@ export async function buildApp(deps: { provider?: MarketProvider; store?: CacheS
     reply.header('cache-control', 'no-store');
     return { status: 'ok' };
   });
-  const symbols = createSymbolsService(deps.provider ?? pickProvider(app, config), deps.store ?? new MemoryCacheStore());
+  const symbols = createSymbolsService(
+    deps.provider ?? pickProvider(app, config, now),
+    deps.store ?? new MemoryCacheStore(),
+    now,
+  );
   await app.register(symbolRoutes, { prefix: '/api/symbols', service: symbols });
   await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols) });
 

@@ -1,0 +1,259 @@
+import { describe, expect, it } from 'vitest';
+import { Range } from '@/lib/candles';
+import { getSymbolView } from '@/lib/symbol-view';
+import { MemoryCacheStore } from '../cache/store';
+import { ApiError } from '../errors';
+import { createAlpacaProvider } from '../providers/alpaca';
+import { fakeAlpaca, json } from '../providers/__fixtures__/alpaca/fake';
+import { createFixtureProvider, fixtureProvider, type MarketProvider } from '../providers/fixture';
+import { createRouterProvider } from '../providers/router';
+import { createSymbolsService } from './symbols';
+
+const SECOND = 1000;
+const HOUR = 3_600_000;
+
+// Counts provider calls per method; the inner provider answers.
+function counting(inner: MarketProvider) {
+  const calls = { snapshot: 0, bars: 0 };
+  const provider: MarketProvider = {
+    name: inner.name,
+    getSnapshot: (symbol) => (calls.snapshot++, inner.getSnapshot(symbol)),
+    getBars: (symbol, range) => (calls.bars++, inner.getBars(symbol, range)),
+  };
+  return { calls, provider };
+}
+
+// One clock for the store and the service.
+function setup(provider: MarketProvider, iso: string) {
+  const c = { t: Date.parse(iso) };
+  const service = createSymbolsService(provider, new MemoryCacheStore(() => c.t), () => new Date(c.t));
+  return { c, service };
+}
+
+// Alpaca on the recorded JSON, counting HTTP requests through onCall. A switch fails the snapshot endpoint.
+function recordedAlpaca(clock: { t: number }) {
+  const fake = fakeAlpaca();
+  const paths: string[] = [];
+  const state = { failSnapshots: false };
+  const fetch = async (input: string | URL | Request, init?: RequestInit) =>
+    state.failSnapshots && String(input).includes('/v2/stocks/snapshots') ? json({ message: 'unauthorized' }, 401) : fake.fetch(input, init);
+  const provider = createRouterProvider(
+    createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch, now: () => new Date(clock.t), onCall: (path) => paths.push(path) }),
+  );
+  return { provider, paths, state };
+}
+
+describe('symbols service: per-call cache', () => {
+  it('a view refresh inside the bars TTL makes exactly one snapshot call and no bars calls', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T15:00:00Z'); // Tue 10:00 New York, open
+    await service.getView('NVDA', '1M');
+    expect(calls).toEqual({ snapshot: 1, bars: 2 }); // 1M + 1Y
+    c.t += 6 * SECOND;
+    await service.getView('NVDA', '1M');
+    expect(calls).toEqual({ snapshot: 2, bars: 2 });
+  });
+
+  it('with Alpaca, the same refresh makes exactly 1 HTTP request: the snapshot', async () => {
+    const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
+    const { provider, paths } = recordedAlpaca(clock);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    await service.getView('NVDA', '1M');
+    expect(paths).toEqual(expect.arrayContaining(['/v2/stocks/snapshots', '/v2/stocks/bars']));
+    expect(paths).toHaveLength(3);
+    clock.t += 6 * SECOND;
+    await service.getView('NVDA', '1M');
+    expect(paths.slice(3)).toEqual(['/v2/stocks/snapshots']);
+  });
+
+  it('reads the 1Y bars once for a 1Y view', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { service } = setup(provider, '2026-12-01T15:00:00Z');
+    await service.getView('NVDA', '1Y');
+    expect(calls).toEqual({ snapshot: 1, bars: 1 });
+  });
+
+  it('shares the 1Y bars between ranges and with getBars', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { service } = setup(provider, '2026-12-01T15:00:00Z');
+    await service.getView('NVDA', '1M');
+    await service.getView('NVDA', '1W');
+    await service.getBars('NVDA', '1Y');
+    expect(calls).toEqual({ snapshot: 1, bars: 3 }); // 1M, 1Y, 1W
+  });
+
+  it('refreshes 1D bars after 60 s and closed ranges after 4 h', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T15:00:00Z');
+    await service.getView('NVDA', '1D');
+    expect(calls.bars).toBe(2); // 1D + 1Y
+    c.t += 60 * SECOND;
+    await service.getView('NVDA', '1D');
+    expect(calls.bars).toBe(3); // 1D only
+    c.t += 4 * HOUR - 60 * SECOND - 1;
+    await service.getBars('NVDA', '1Y');
+    expect(calls.bars).toBe(3);
+    c.t += 1;
+    await service.getBars('NVDA', '1Y');
+    expect(calls.bars).toBe(4);
+  });
+
+  it('refreshes 1W bars after 5 min while the market is open', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T15:00:00Z'); // Tue 10:00 New York, open
+    await service.getBars('NVDA', '1W');
+    c.t += 5 * 60 * SECOND - 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(1);
+    c.t += 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(2);
+  });
+
+  it('holds 1W bars for 4 h while the market is closed', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T22:00:00Z'); // Tue 17:00 New York, closed
+    await service.getBars('NVDA', '1W');
+    c.t += 4 * HOUR - 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(1);
+    c.t += 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(2);
+  });
+
+  it('expires closed-market 1W bars at the next open', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-02T13:00:00Z'); // Wed 08:00 New York, opens in 1.5 h
+    await service.getBars('NVDA', '1W');
+    c.t = Date.parse('2026-12-02T14:29:59Z');
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(1);
+    c.t = Date.parse('2026-12-02T14:30:00Z');
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(2);
+  });
+});
+
+describe('symbols service: market closed', () => {
+  it('holds an equity snapshot from after the close until the next open', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T22:00:00Z'); // Tue 17:00 New York
+    await service.getView('NVDA', '1M');
+    expect(calls.snapshot).toBe(1);
+    c.t += 16 * HOUR; // Wed 09:00 New York
+    await service.getView('NVDA', '1M');
+    expect(calls.snapshot).toBe(1);
+    c.t = Date.parse('2026-12-02T14:30:01Z'); // Wed 09:30:01
+    await service.getView('NVDA', '1M');
+    expect(calls.snapshot).toBe(2);
+  });
+
+  it('holds a Friday-after-close snapshot until Monday 09:30 New York', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-04T21:30:00Z'); // Fri 16:30
+    await service.getView('AAPL', '1M');
+    c.t = Date.parse('2026-12-05T15:00:00Z'); // Sat
+    await service.getView('AAPL', '1M');
+    c.t = Date.parse('2026-12-07T14:29:59Z'); // Mon 09:29:59
+    await service.getView('AAPL', '1M');
+    expect(calls.snapshot).toBe(1);
+    c.t = Date.parse('2026-12-07T14:30:00Z'); // Mon 09:30
+    await service.getView('AAPL', '1M');
+    expect(calls.snapshot).toBe(2);
+  });
+
+  it('keeps refreshing crypto every 5 s after hours', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T22:00:00Z');
+    await service.getView('BTC', '1M');
+    c.t += 4_999;
+    await service.getView('BTC', '1M');
+    expect(calls.snapshot).toBe(1);
+    c.t += 1;
+    await service.getView('BTC', '1M');
+    expect(calls.snapshot).toBe(2);
+  });
+
+  it('stamps marketOpen: false and the last trade time on a held Alpaca snapshot', async () => {
+    const clock = { t: Date.parse('2026-12-01T22:00:00Z') };
+    const { provider, paths } = recordedAlpaca(clock);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    await service.getView('NVDA', '1M');
+    clock.t += 3 * HOUR;
+    const view = await service.getView('NVDA', '1M');
+    expect(view.quote).toMatchObject({ marketOpen: false, asOf: '2026-12-01T20:59:59.890Z' });
+    expect(paths.filter((p) => p === '/v2/stocks/snapshots')).toHaveLength(1);
+  });
+});
+
+describe('symbols service: failures', () => {
+  it('serves the last-good snapshot as stale with no bars calls when Alpaca fails after the TTL', async () => {
+    const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
+    const { provider, paths, state } = recordedAlpaca(clock);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    expect((await service.getView('NVDA', '1M')).stale).toBe(false);
+    clock.t += 6 * SECOND;
+    state.failSnapshots = true;
+    const view = await service.getView('NVDA', '1M');
+    expect(view.stale).toBe(true);
+    expect(view.quote.price).toBe(156.75);
+    expect(paths.slice(3)).toEqual(['/v2/stocks/snapshots']);
+  });
+
+  it('throws 502 ALPACA_UPSTREAM when the snapshot fails with no last-good', async () => {
+    const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
+    const { provider, state } = recordedAlpaca(clock);
+    state.failSnapshots = true;
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    const err = await service.getView('NVDA', '1M').catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 502, code: 'ALPACA_UPSTREAM' });
+  });
+
+  it('throws 404 SYMBOL_NOT_FOUND when a piece is missing', async () => {
+    const clock = { t: Date.parse('2026-12-01T15:00:00Z') };
+    const { provider } = recordedAlpaca(clock);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    await expect(service.getView('ZZZZ', '1M')).rejects.toMatchObject({ status: 404, code: 'SYMBOL_NOT_FOUND' });
+  });
+});
+
+describe('symbols service: view parity', () => {
+  const now = new Date('2026-12-01T15:00:00Z');
+
+  it.each(['AAPL', 'NVDA', 'TSLA', 'BTC', 'ETH'].flatMap((symbol) => Range.options.map((range) => [symbol, range] as const)))(
+    '%s %s from the fixture provider equals lib getSymbolView',
+    async (symbol, range) => {
+      const service = createSymbolsService(createFixtureProvider(() => now), new MemoryCacheStore(() => now.getTime()), () => now);
+      expect(await service.getView(symbol, range)).toEqual(getSymbolView(symbol, range, now));
+    },
+  );
+
+  it('builds the Alpaca view with the recorded quote and stats', async () => {
+    const clock = { t: Date.parse('2026-12-01T22:00:00Z') };
+    const { provider } = recordedAlpaca(clock);
+    const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
+    const view = await service.getView('NVDA', '1M');
+    expect(view.quote).toEqual({
+      symbol: 'NVDA',
+      name: 'NVIDIA Corp.',
+      assetClass: 'equity',
+      price: 156.75,
+      changePct24h: expect.closeTo(2.861, 3),
+      asOf: '2026-12-01T20:59:59.890Z',
+      source: 'alpaca-iex',
+      delayed: false,
+      marketOpen: false,
+    });
+    expect(view.stats).toEqual([
+      { label: 'Day high', value: 159.975, unit: 'USD' },
+      { label: 'Day low', value: 155.61, unit: 'USD' },
+      { label: '24h volume', value: 4612926 },
+      { label: '52w high', value: 159.975, unit: 'USD' },
+      { label: '52w low', value: 141.2, unit: 'USD' },
+    ]);
+    expect(view.summary.text).toContain('NVIDIA Corp. is up 2.86% today at');
+    expect(view.stale).toBe(false);
+  });
+});

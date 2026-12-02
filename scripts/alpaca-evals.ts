@@ -3,15 +3,30 @@
 import { writeFileSync } from 'node:fs';
 import type { Candle, Range } from '@/lib/candles';
 import type { SymbolView } from '@/lib/symbol-view';
+import { MemoryCacheStore } from '@/services/api/src/cache/store';
 import { loadConfig } from '@/services/api/src/config';
+import { ApiError } from '@/services/api/src/errors';
 import { createAlpacaProvider } from '@/services/api/src/providers/alpaca';
 import { createRouterProvider } from '@/services/api/src/providers/router';
+import { createSymbolsService } from '@/services/api/src/services/symbols';
 
 const out = process.argv[2] ?? 'factory/jobs/003-switch-the-symbol-chart/evals.md';
 const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = loadConfig();
 if (!keyId || !secretKey) throw new Error('ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY must be set (.env.local)');
 
 const provider = createRouterProvider(createAlpacaProvider({ keyId, secretKey }));
+// Views are built by the symbols service from the cached pieces, as the API does.
+const symbols = createSymbolsService(provider, new MemoryCacheStore());
+
+// The service answers an unknown symbol with 404; the table shows it as null.
+async function view(symbol: string, range: Range): Promise<SymbolView | null> {
+  try {
+    return await symbols.getView(symbol, range);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
 
 type Case = { symbol: string; kind: 'view' | 'bars'; range: Range; expect?: 'null' | 'fixture' };
 const CASES: Case[] = [
@@ -53,7 +68,7 @@ async function main() {
     const problems: string[] = [];
     const cells: string[] = [];
     try {
-      const result = c.kind === 'view' ? await provider.getSymbolView(c.symbol, c.range) : await provider.getBars(c.symbol, c.range);
+      const result = c.kind === 'view' ? await view(c.symbol, c.range) : await provider.getBars(c.symbol, c.range);
       if (c.expect === 'null') {
         if (result !== null) problems.push('expected null (404)');
         cells.push('-', '-', '-', '-', '-', '-', '-', `null (404)`);
