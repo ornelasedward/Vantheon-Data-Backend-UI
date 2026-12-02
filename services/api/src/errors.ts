@@ -5,6 +5,8 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
+    // Extra body fields beside code and message (e.g. retryAfterSeconds on 429).
+    public extra: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -21,10 +23,10 @@ export class UpstreamError extends Error {
   }
 }
 
-// Every non-2xx body is { code, message } (+ traceId on 500). No stack traces.
+// Every non-2xx body is { code, message } (+ an ApiError's extra fields, + traceId on 500). No stack traces.
 export function registerErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((err: FastifyError, request, reply) => {
-    if (err instanceof ApiError) return reply.status(err.status).send({ code: err.code, message: err.message });
+    if (err instanceof ApiError) return reply.status(err.status).send({ code: err.code, message: err.message, ...err.extra });
     // Fastify's body parsing errors: malformed JSON, empty JSON body, unsupported content type, too large.
     if (err.code?.startsWith('FST_ERR_CTP_')) return reply.status(400).send({ code: 'INVALID_BODY', message: err.message });
     request.log.error({ err }, 'unhandled error');

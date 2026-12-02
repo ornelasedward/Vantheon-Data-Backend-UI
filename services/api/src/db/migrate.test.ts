@@ -7,7 +7,14 @@ import { buildApp } from '../server';
 import { openDatabase } from './client';
 import { checkSchema, migrate } from './migrate';
 
-const config = { API_PORT: 0, CORS_ORIGIN: 'http://localhost:3000', DATABASE_PATH: ':memory:' };
+const config = {
+  API_PORT: 0,
+  CORS_ORIGIN: 'http://localhost:3000',
+  DATABASE_PATH: ':memory:',
+  RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
+  CACHE_MAX_ENTRIES: 2000,
+  LAST_GOOD_MAX_ENTRIES: 2000,
+};
 const FIRST = '20261201_create_conversations_and_messages.sql';
 const TABLES = ['conversations', 'messages', 'schema_migrations'];
 

@@ -14,6 +14,11 @@ export const Config = z.object({
   ALPACA_API_SECRET_KEY: optionalSecret,
   // SQLite file; ':memory:' in tests. Relative paths resolve from the repo root.
   DATABASE_PATH: z.string().default('services/api/data/market-chat.db'),
+  // Requests per client IP per minute across /api/symbols/* (one named policy, see rate-limit.ts).
+  RATE_LIMIT_SYMBOLS_PER_MINUTE: z.coerce.number().int().positive().default(120),
+  // Size caps for the in-memory cache and its last-good map (least recently used evicted).
+  CACHE_MAX_ENTRIES: z.coerce.number().int().positive().default(2000),
+  LAST_GOOD_MAX_ENTRIES: z.coerce.number().int().positive().default(2000),
 });
 export type Config = z.infer<typeof Config>;
 

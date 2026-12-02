@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { Range } from '@/lib/candles';
 import { ApiError } from '../errors';
+import { symbolsRateLimit } from '../rate-limit';
 import type { SymbolsService } from '../services/symbols';
 
 const Params = z.object({
@@ -27,15 +28,22 @@ function parse(request: FastifyRequest) {
   return { symbol: params.data.symbol, range: query.data.range };
 }
 
-export const symbolRoutes: FastifyPluginAsync<{ service: SymbolsService }> = async (app, { service }) => {
-  app.get('/:symbol', async (request, reply) => {
+export const symbolRoutes: FastifyPluginAsync<{ service: SymbolsService; rateLimitPerMinute: number }> = async (
+  app,
+  { service, rateLimitPerMinute },
+) => {
+  // One limiter for both routes, so they share one bucket per IP. (A per-route config.rateLimit gets
+  // its own store in @fastify/rate-limit, so groupId alone would not join the two routes.)
+  const onRequest = app.rateLimit(symbolsRateLimit(rateLimitPerMinute));
+
+  app.get('/:symbol', { onRequest }, async (request, reply) => {
     const { symbol, range } = parse(request);
     const view = await service.getView(symbol, range);
     reply.header('cache-control', 'public, s-maxage=5, stale-while-revalidate=30');
     return view;
   });
 
-  app.get('/:symbol/bars', async (request, reply) => {
+  app.get('/:symbol/bars', { onRequest }, async (request, reply) => {
     const { symbol, range } = parse(request);
     const bars = await service.getBars(symbol, range);
     reply.header('cache-control', BARS_CACHE[range]);
