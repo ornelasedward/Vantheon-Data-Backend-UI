@@ -1,18 +1,50 @@
 import { z } from 'zod';
 import { getQuote } from './market';
 
-export const Range = z.enum(['1D', '1W', '1M', '1Y']);
+export const Range = z.enum(['1D', '1W', '1M', '3M', 'YTD', '1Y']);
 export type Range = z.infer<typeof Range>;
+
+// Ranges drawn from one bar per trading day.
+export const DAILY_RANGES = ['1M', '3M', 'YTD', '1Y'] as const satisfies readonly Range[];
+export type DailyRange = (typeof DAILY_RANGES)[number];
 
 // t = bar open time, UTC ms.
 export const Candle = z.object({ t: z.number(), o: z.number(), h: z.number(), l: z.number(), c: z.number(), v: z.number() });
 export type Candle = z.infer<typeof Candle>;
 
 const MINUTE = 60_000;
-const SPECS: Record<Range, { interval: number; count: number; vol: number; drift: number }> = {
+const DAY_MS = 86_400_000;
+const nyDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+
+// Calendar days back from today (New York) where each daily range starts; YTD starts on Jan 1.
+const DAYS_BACK: Record<Exclude<DailyRange, 'YTD'>, number> = { '1M': 31, '3M': 92, '1Y': 366 };
+
+// New York date where a daily range starts, 'YYYY-MM-DD'. YTD is Jan 1, so its first bar is the year's
+// first trading day.
+export function rangeStartDate(range: DailyRange, now: Date): string {
+  const today = nyDay.format(now);
+  if (range === 'YTD') return `${today.slice(0, 4)}-01-01`;
+  return new Date(Date.parse(today) - DAYS_BACK[range] * DAY_MS).toISOString().slice(0, 10);
+}
+
+// Weekdays from Jan 2 through yesterday (New York year), at least 1: one fixture YTD bar per weekday.
+function ytdCount(now: Date): number {
+  const today = Date.parse(nyDay.format(now));
+  let count = 0;
+  for (let t = Date.parse(`${nyDay.format(now).slice(0, 4)}-01-02`); t < today; t += DAY_MS) {
+    const weekday = new Date(t).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) count++;
+  }
+  return Math.max(1, count);
+}
+
+type Spec = { interval: number; count: number; vol: number; drift: number };
+const SPECS: Record<Range, Spec | ((now: Date) => Spec)> = {
   '1D': { interval: 5 * MINUTE, count: 288, vol: 0.0015, drift: 0 },
   '1W': { interval: 60 * MINUTE, count: 168, vol: 0.004, drift: 0.06 },
   '1M': { interval: 1440 * MINUTE, count: 30, vol: 0.02, drift: 0.15 },
+  '3M': { interval: 1440 * MINUTE, count: 92, vol: 0.02, drift: 0.25 },
+  YTD: (now) => ({ interval: 1440 * MINUTE, count: ytdCount(now), vol: 0.025, drift: 0.45 }),
   '1Y': { interval: 1440 * MINUTE, count: 365, vol: 0.025, drift: 0.5 },
 };
 
@@ -35,7 +67,8 @@ function seededRandom(seed: string) {
 export function getCandles(symbol: string, range: Range, now: Date = new Date()): Candle[] | null {
   const quote = getQuote(symbol, now);
   if (!quote) return null;
-  const { interval, count, vol, drift } = SPECS[range];
+  const spec = SPECS[range];
+  const { interval, count, vol, drift } = typeof spec === 'function' ? spec(now) : spec;
   const rand = seededRandom(`${quote.symbol}:${range}`);
 
   const end = quote.price;

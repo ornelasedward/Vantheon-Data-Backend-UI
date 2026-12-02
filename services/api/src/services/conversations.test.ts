@@ -62,6 +62,18 @@ describe('conversations service', () => {
     expect(messages[3].view?.quote.symbol).toBe('TSLA');
   });
 
+  it('loads a view stored before prevClose existed', () => {
+    const { db, service } = setup();
+    const answer = reply('how is NVDA doing?');
+    expect(answer.view?.prevClose).toBeDefined();
+    const { conversationId, messageId } = service.append(undefined, 'how is NVDA doing?', answer);
+    const { prevClose: _, ...old } = answer.view!;
+    db.prepare('UPDATE messages SET card_json = ? WHERE id = ?').run(JSON.stringify(old), messageId);
+    const agent = service.get(conversationId).messages[1];
+    expect(agent.view).toEqual(old);
+    expect(agent.view?.prevClose).toBeUndefined();
+  });
+
   it('soft-deleted conversation disappears', () => {
     const { service } = setup();
     const { conversationId } = service.append(undefined, 'how is NVDA doing?', reply('how is NVDA doing?'));

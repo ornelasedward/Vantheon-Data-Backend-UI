@@ -28,7 +28,7 @@ export function SymbolCard({ view }: { view: SymbolView }) {
           {up ? '▲' : '▼'} {Math.abs(quote.changePct24h).toFixed(2)}%
         </span>
       </div>
-      <PriceChart symbol={quote.symbol} range={view.range} bars={view.bars} liveBar={liveBar} />
+      <PriceChart symbol={quote.symbol} range={view.range} bars={view.bars} prevClose={view.prevClose} liveBar={liveBar} />
       <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
         {view.stats.map((s) => (
           <div key={s.label}>

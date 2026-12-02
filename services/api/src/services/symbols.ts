@@ -1,24 +1,39 @@
-import type { Candle, Range } from '@/lib/candles';
+import { DAILY_RANGES, rangeStartDate, type Candle, type DailyRange, type Range } from '@/lib/candles';
 import { buildSymbolView, type SymbolView } from '@/lib/symbol-view';
 import { cached, type CacheStore } from '../cache/store';
 import { keys } from '../cache/keys';
 import { ApiError, UpstreamError } from '../errors';
-import { isMarketOpen, nextMarketOpen } from '../market-hours';
+import { isMarketOpen, nextMarketOpen, nyDate } from '../market-hours';
 import type { MarketProvider, Snapshot } from '../providers/fixture';
+import type { DailyBarsService } from './daily-bars';
 
 // TTLs (seconds), one per upstream call. Snapshot: live quote while the market is open (and crypto
 // always); held until the next open while an equity market is closed. 1D bars: today's candles.
-// 1M/1Y: closed history, which never changes. 1W: its last hourly bar forms during a session, so 5 min
+// 1M/3M/YTD/1Y: closed history, which never changes (equities with stored history skip this cache). 1W: its last hourly bar forms during a session, so 5 min
 // while the market is open; 4 h (and never past the next open) while it is closed.
 export const SNAPSHOT_TTL = 5;
-export const BARS_TTL: Record<Range, number> = { '1D': 60, '1W': 14_400, '1M': 14_400, '1Y': 14_400 };
+export const BARS_TTL: Record<Range, number> = { '1D': 60, '1W': 14_400, '1M': 14_400, '3M': 14_400, YTD: 14_400, '1Y': 14_400 };
 export const BARS_1W_OPEN_TTL = 300;
 
 const secondsUntilOpen = (at: Date) => Math.ceil((nextMarketOpen(at).getTime() - at.getTime()) / 1000);
 
+const isDaily = (range: Range): range is DailyRange => (DAILY_RANGES as readonly Range[]).includes(range);
+
+function upstreamError(err: unknown, provider: MarketProvider): unknown {
+  if (!(err instanceof UpstreamError)) return err;
+  const name = err.provider ?? provider.name;
+  return new ApiError(502, `${name.toUpperCase()}_UPSTREAM`, `${name} provider failed`, {}, 'upstream');
+}
+
 export type SymbolsService = ReturnType<typeof createSymbolsService>;
 
-export function createSymbolsService(provider: MarketProvider, store: CacheStore, now: () => Date = () => new Date()) {
+// `daily`: closed daily bars in SQLite, used for the daily ranges of symbols the provider has history for.
+export function createSymbolsService(
+  provider: MarketProvider,
+  store: CacheStore,
+  now: () => Date = () => new Date(),
+  daily?: DailyBarsService,
+) {
   async function read<T>(
     symbol: string,
     key: string,
@@ -29,11 +44,7 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
     try {
       result = await cached(store, key, ttlSeconds, load);
     } catch (err) {
-      if (err instanceof UpstreamError) {
-        const name = err.provider ?? provider.name;
-        throw new ApiError(502, `${name.toUpperCase()}_UPSTREAM`, `${name} provider failed`, {}, 'upstream');
-      }
-      throw err;
+      throw upstreamError(err, provider);
     }
     if (result.value === null) throw new ApiError(404, 'SYMBOL_NOT_FOUND', `Unknown symbol ${symbol}`);
     return { value: result.value, stale: result.stale };
@@ -56,9 +67,43 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
     read(symbol, keys.bars(symbol, range), () => barsTtl(range), () => provider.getBars(symbol, range));
   const snapshot = (symbol: string) => read(symbol, keys.snapshot(symbol), snapshotTtl, () => provider.getSnapshot(symbol));
 
+  const stored = (symbol: string) => (daily && provider.dailyHistory?.has(symbol) ? daily : null);
+
+  async function closed(history: DailyBarsService, symbol: string, from: string) {
+    try {
+      return await history.getClosed(symbol, from);
+    } catch (err) {
+      throw upstreamError(err, provider);
+    }
+  }
+
+  // Closed bars from `from` on, then today's forming bar from the snapshot when it is newer.
+  function series(closedBars: Candle[], from: string, todayBar: Candle | null): Candle[] {
+    const bars = closedBars.filter((b) => nyDate(b.t) >= from);
+    const last = closedBars.at(-1);
+    if (todayBar && (!last || nyDate(todayBar.t) > nyDate(last.t))) bars.push(todayBar);
+    return bars;
+  }
+
   return {
     // One cached read per upstream call; a refresh inside the bars TTL costs one snapshot call.
+    // Stored history: the snapshot first (an unknown symbol is a 404 before anything is written), then one
+    // year of closed bars from SQLite, sliced for the chart and the 52w stats. Intraday charts stay cached.
     async getView(symbol: string, range: Range): Promise<SymbolView> {
+      const history = stored(symbol);
+      if (history) {
+        const snap = await snapshot(symbol);
+        const at = now();
+        const [year, intraday] = await Promise.all([
+          closed(history, symbol, rangeStartDate('1Y', at)),
+          isDaily(range) ? null : bars(symbol, range),
+        ]);
+        const { todayBar } = snap.value;
+        const chart = isDaily(range) ? series(year.bars, rangeStartDate(range, at), todayBar) : intraday!.value;
+        const yearBars = series(year.bars, rangeStartDate('1Y', at), todayBar);
+        return buildSymbolView(snap.value, range, chart, yearBars, snap.stale || year.stale || !!intraday?.stale);
+      }
+
       const rangeBars = bars(symbol, range);
       const [snap, chart, year] = await Promise.all([
         snapshot(symbol),
@@ -68,7 +113,13 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
       return buildSymbolView(snap.value, range, chart.value, year.value, snap.stale || chart.stale || year.stale);
     },
     async getBars(symbol: string, range: Range): Promise<Candle[]> {
-      // Bars have no stale flag; last-good bars are served as-is.
+      // Bars have no stale flag; last-good bars and SQLite history are served as-is.
+      const history = stored(symbol);
+      if (history && isDaily(range)) {
+        const snap = await snapshot(symbol);
+        const from = rangeStartDate(range, now());
+        return series((await closed(history, symbol, from)).bars, from, snap.value.todayBar);
+      }
       const { value } = await bars(symbol, range);
       return value;
     },
@@ -86,7 +137,11 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
       const key = keys.snapshot(symbol);
       const snap = await store.get<Snapshot>(key);
       if (!snap) return null;
+      // Keep prevClose and extend today's forming daily bar, so YTD/1Y charts end at the live price too.
+      const today = snap.todayBar;
       const next: Snapshot = {
+        ...snap,
+        todayBar: today ? { ...today, h: Math.max(today.h, t.price), l: Math.min(today.l, t.price), c: t.price, v: (today.v ?? 0) + t.size } : today,
         quote: { ...snap.quote, price: t.price, changePct24h: (t.price / prevClose - 1) * 100, asOf: t.at, marketOpen: true },
         dayHigh: Math.max(snap.dayHigh, t.price),
         dayLow: Math.min(snap.dayLow, t.price),
