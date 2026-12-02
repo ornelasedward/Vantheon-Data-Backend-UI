@@ -1,3 +1,4 @@
+import { connect } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { Candle, type Range } from '@/lib/candles';
 import { Conversation } from '@/lib/conversation';
@@ -16,6 +17,7 @@ const config = {
   CORS_ORIGIN: 'http://localhost:3000',
   DATABASE_PATH: ':memory:',
   RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
+  TRUST_PROXY: 'off' as const,
   CACHE_MAX_ENTRIES: 2000,
   LAST_GOOD_MAX_ENTRIES: 2000,
 };
@@ -47,6 +49,17 @@ function clock() {
 }
 
 const app = (deps: Parameters<typeof buildApp>[0] = {}) => buildApp({ config, ...deps });
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+// Captures the app's pino lines (info and up) as parsed objects.
+function logCapture() {
+  const lines: Record<string, unknown>[] = [];
+  return { lines, logStream: { write: (line: string) => void lines.push(JSON.parse(line)) } };
+}
+const atLevel = (lines: Record<string, unknown>[], level: number) => lines.filter((l) => l.level === level);
+const ERROR = 50;
+const WARN = 40;
 
 function expectErrorBody(body: Record<string, unknown>, code: string) {
   expect(body.code).toBe(code);
@@ -136,7 +149,6 @@ describe('POST /api/chat', () => {
 });
 
 describe('conversations', () => {
-  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const chat = (a: Awaited<ReturnType<typeof app>>, payload: Record<string, unknown>) =>
     a.inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload });
 
@@ -192,6 +204,91 @@ describe('health and unknown routes', () => {
     const res = await (await app()).inject('/api/nope');
     expect(res.statusCode).toBe(404);
     expectErrorBody(res.json(), 'NOT_FOUND');
+  });
+});
+
+describe('error handling', () => {
+  // Test-only route with a JSON schema, added before ready() (inject readies the app).
+  async function schemaApp() {
+    const a = await app();
+    a.post('/test/schema', {
+      schema: {
+        body: { type: 'object', required: ['n'], properties: { n: { type: 'integer' } } },
+        querystring: { type: 'object', properties: { q: { type: 'integer' } } },
+      },
+    }, async () => ({ ok: true }));
+    return a;
+  }
+  const post = (a: Awaited<ReturnType<typeof app>>, url: string, payload: unknown) =>
+    a.inject({ method: 'POST', url, headers: { 'content-type': 'application/json' }, payload: JSON.stringify(payload) });
+
+  it('schema validation on a body is 400 INVALID_BODY, on a query 400 INVALID_REQUEST', async () => {
+    const a = await schemaApp();
+    const body = await post(a, '/test/schema', {});
+    expect(body.statusCode).toBe(400);
+    expect(Object.keys(body.json()).sort()).toEqual(['code', 'message']);
+    expect(body.json().code).toBe('INVALID_BODY');
+    const query = await post(a, '/test/schema?q=abc', { n: 1 });
+    expect(query.statusCode).toBe(400);
+    expect(Object.keys(query.json()).sort()).toEqual(['code', 'message']);
+    expect(query.json().code).toBe('INVALID_REQUEST');
+    expect((await post(a, '/test/schema?q=1', { n: 1 })).statusCode).toBe(200);
+  });
+  it('GET /api/symbols/%E0%A4%A is 400 BAD_URL with { code, message }', async () => {
+    const res = await (await app()).inject('/api/symbols/%E0%A4%A');
+    expect(res.statusCode).toBe(400);
+    expect(Object.keys(res.json()).sort()).toEqual(['code', 'message']);
+    expect(res.json().code).toBe('BAD_URL');
+  });
+  it('malformed HTTP gets 400 BAD_REQUEST JSON', async () => {
+    const a = await app();
+    await a.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = a.server.address() as { port: number };
+    const raw = await new Promise<string>((resolve, reject) => {
+      let data = '';
+      const socket = connect(port, '127.0.0.1', () => socket.write('GET / HTTP/1.1\r\nHost\r\n\r\n'));
+      socket.on('data', (chunk) => (data += chunk));
+      socket.on('close', () => resolve(data));
+      socket.on('error', reject);
+    });
+    await a.close();
+    expect(raw.startsWith('HTTP/1.1 400 ')).toBe(true);
+    const body = JSON.parse(raw.slice(raw.indexOf('\r\n\r\n') + 4));
+    expect(body).toEqual({ code: 'BAD_REQUEST', message: expect.any(String) });
+  });
+  it('500 INTERNAL carries a uuid traceId and logs once at error with alert: true', async () => {
+    const provider = fakeProvider();
+    provider.fail = new TypeError('boom');
+    const { lines, logStream } = logCapture();
+    const res = await (await app({ provider, logStream })).inject('/api/symbols/NVDA');
+    expect(res.statusCode).toBe(500);
+    const { traceId } = res.json();
+    expect(traceId).toMatch(UUID);
+    const errors = atLevel(lines, ERROR);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ alert: true, traceId, msg: 'server error' });
+  });
+  it('502 ALPACA_UPSTREAM has x-intentional-failure: upstream and logs at warn, not error', async () => {
+    const provider = fakeProvider('alpaca');
+    provider.fail = new UpstreamError('alpaca down', 'alpaca');
+    const { lines, logStream } = logCapture();
+    const res = await (await app({ provider, logStream })).inject('/api/symbols/NVDA');
+    expect(res.statusCode).toBe(502);
+    expectErrorBody(res.json(), 'ALPACA_UPSTREAM');
+    expect(res.headers['x-intentional-failure']).toBe('upstream');
+    expect(atLevel(lines, ERROR)).toHaveLength(0);
+    expect(atLevel(lines, WARN)).toEqual([expect.objectContaining({ code: 'ALPACA_UPSTREAM', intentionalFailure: 'upstream' })]);
+  });
+  it('a 404 or 429 has no x-intentional-failure header and no error log', async () => {
+    const { lines, logStream } = logCapture();
+    const a = await app({ config: { ...config, RATE_LIMIT_SYMBOLS_PER_MINUTE: 1 }, logStream });
+    const missing = await a.inject('/api/symbols/ZZZZ');
+    const limited = await a.inject('/api/symbols/NVDA');
+    expect([missing.statusCode, limited.statusCode]).toEqual([404, 429]);
+    expect(missing.headers['x-intentional-failure']).toBeUndefined();
+    expect(limited.headers['x-intentional-failure']).toBeUndefined();
+    expect(atLevel(lines, ERROR)).toHaveLength(0);
+    expect(atLevel(lines, WARN)).toHaveLength(0);
   });
 });
 
@@ -312,6 +409,36 @@ describe('rate limit on /api/symbols/*', () => {
       headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' },
     });
     expect(chat.statusCode).not.toBe(429);
+  });
+  it('rate limit is per visitor behind a proxy, and spoofed headers do not open a fresh bucket', async () => {
+    const limited = (trustProxy: 'off' | 'cloudflare' | 'nginx') =>
+      app({ config: { ...config, RATE_LIMIT_SYMBOLS_PER_MINUTE: 3, TRUST_PROXY: trustProxy } });
+    const visitor = (a: Awaited<ReturnType<typeof app>>, peer: string, headers: Record<string, string>) =>
+      a.inject({ url: '/api/symbols/NVDA', remoteAddress: peer, headers });
+
+    // cloudflare: per CF-Connecting-IP; a spoofed X-Forwarded-For / X-Real-IP is ignored.
+    const cf = await limited('cloudflare');
+    for (const spoof of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) {
+      expect((await visitor(cf, '127.0.0.1', { 'cf-connecting-ip': '5.5.5.5', 'x-forwarded-for': spoof, 'x-real-ip': spoof })).statusCode).toBe(200);
+    }
+    expect((await visitor(cf, '127.0.0.1', { 'cf-connecting-ip': '5.5.5.5', 'x-forwarded-for': '4.4.4.4' })).statusCode).toBe(429);
+    expect((await visitor(cf, '127.0.0.1', { 'cf-connecting-ip': '6.6.6.6' })).statusCode).toBe(200);
+
+    // nginx: per X-Real-IP / last X-Forwarded-For; changing the first entry or CF-Connecting-IP does not help.
+    const nginx = await limited('nginx');
+    for (const spoof of ['1.1.1.1', '2.2.2.2', '3.3.3.3']) {
+      expect((await visitor(nginx, '172.18.0.2', { 'x-forwarded-for': `${spoof}, 5.5.5.5`, 'cf-connecting-ip': spoof })).statusCode).toBe(200);
+    }
+    expect((await visitor(nginx, '172.18.0.2', { 'x-forwarded-for': '4.4.4.4, 5.5.5.5' })).statusCode).toBe(429);
+    expect((await visitor(nginx, '172.18.0.2', { 'x-real-ip': '5.5.5.5' })).statusCode).toBe(429);
+    expect((await visitor(nginx, '172.18.0.2', { 'x-real-ip': '6.6.6.6' })).statusCode).toBe(200);
+
+    // off: one bucket per socket address, whatever the headers say.
+    const off = await limited('off');
+    for (const ip of ['5.5.5.5', '6.6.6.6', '7.7.7.7']) {
+      expect((await visitor(off, '127.0.0.1', { 'cf-connecting-ip': ip, 'x-real-ip': ip, 'x-forwarded-for': ip })).statusCode).toBe(200);
+    }
+    expect((await visitor(off, '127.0.0.1', { 'cf-connecting-ip': '8.8.8.8' })).statusCode).toBe(429);
   });
   it('allows 120 per minute by default and rejects the 121st', async () => {
     const a = await app();

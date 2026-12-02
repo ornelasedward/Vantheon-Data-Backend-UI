@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from './config';
 import { buildApp } from './server';
@@ -25,6 +27,28 @@ describe('loadConfig', () => {
     expect(config.LAST_GOOD_MAX_ENTRIES).toBe(2000);
     const custom = loadConfig(env({ RATE_LIMIT_SYMBOLS_PER_MINUTE: '30', CACHE_MAX_ENTRIES: '50', LAST_GOOD_MAX_ENTRIES: '60' }));
     expect([custom.RATE_LIMIT_SYMBOLS_PER_MINUTE, custom.CACHE_MAX_ENTRIES, custom.LAST_GOOD_MAX_ENTRIES]).toEqual([30, 50, 60]);
+  });
+  it('defaults TRUST_PROXY to off, treats empty as off, and takes off/cloudflare/nginx', () => {
+    expect(loadConfig(env()).TRUST_PROXY).toBe('off');
+    expect(loadConfig(env({ TRUST_PROXY: '' })).TRUST_PROXY).toBe('off');
+    for (const mode of ['off', 'cloudflare', 'nginx']) expect(loadConfig(env({ TRUST_PROXY: mode })).TRUST_PROXY).toBe(mode);
+  });
+  it('fails fast on an unknown TRUST_PROXY with a clear message', () => {
+    for (const value of ['true', 'maybe', 'Cloudflare']) {
+      expect(() => loadConfig(env({ TRUST_PROXY: value }))).toThrow('TRUST_PROXY must be off, cloudflare or nginx');
+    }
+  });
+  it('starts with .env.example copied as is: every empty value counts as unset', () => {
+    const example = parseEnv(readFileSync(new URL('../../../.env.example', import.meta.url), 'utf8')) as Record<string, string>;
+    expect(loadConfig(env(example))).toEqual({
+      API_PORT: 4000,
+      CORS_ORIGIN: 'http://localhost:3000',
+      DATABASE_PATH: 'services/api/data/market-chat.db',
+      RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
+      TRUST_PROXY: 'off',
+      CACHE_MAX_ENTRIES: 2000,
+      LAST_GOOD_MAX_ENTRIES: 2000,
+    });
   });
   for (const name of ['RATE_LIMIT_SYMBOLS_PER_MINUTE', 'CACHE_MAX_ENTRIES', 'LAST_GOOD_MAX_ENTRIES']) {
     it(`fails fast on ${name}=0 or abc`, () => {
