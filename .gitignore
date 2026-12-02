@@ -4,3 +4,10 @@ next-env.d.ts
 *.tsbuildinfo
 .env*.local
 services/api/data/
+
+# Feature factory: local tooling, not part of the app
+factory/
+.claude/skills/factory/
+.claude/skills/factory-intake/
+.agents/skills/factory/
+.agents/skills/factory-intake/
