@@ -43,9 +43,14 @@ function merge(path: string, bodies: Record<string, unknown>[]) {
 // `symbols` is a comma list: each known symbol (NVDA, AMD and `opts.symbols`, all on NVDA's data) is in the
 // answer, unknown ones are absent. `/v2/assets` (Trading API, any host) serves assets.json.
 // `synthDaily`: 1Day requests get synthDailyBars for their start..end instead of the recorded three bars.
+// `override`: per symbol (known too), replaces its entry (snapshot object or bars array) with the function's
+// result; `undefined` drops the symbol from the answer.
 // Used by the provider and service tests and by scripts/cache-evals.ts (offline).
-export function fakeAlpaca(opts: { synthDaily?: boolean; symbols?: string[] } = {}) {
-  const known = new Set(['NVDA', 'AMD', ...(opts.symbols ?? [])]);
+export function fakeAlpaca(
+  opts: { synthDaily?: boolean; symbols?: string[]; override?: Record<string, (entry: unknown) => unknown> } = {},
+) {
+  const override = opts.override ?? {};
+  const known = new Set(['NVDA', 'AMD', ...(opts.symbols ?? []), ...Object.keys(override)]);
   const requests: { url: URL; headers: Record<string, string> }[] = [];
   const nvda = (url: URL): unknown => {
     if (url.pathname === '/v2/stocks/snapshots') return snapshotsNvda;
@@ -60,7 +65,14 @@ export function fakeAlpaca(opts: { synthDaily?: boolean; symbols?: string[] } = 
     if (url.pathname === '/v2/assets') return json(assets);
     const symbols = (url.searchParams.get('symbols') ?? '').split(',').filter((s) => known.has(s));
     if (symbols.length === 0) return json(url.pathname === '/v2/stocks/snapshots' ? {} : barsEmpty);
-    return json(merge(url.pathname, symbols.map((s) => asSymbol(nvda(url), s))));
+    const body = merge(url.pathname, symbols.map((s) => asSymbol(nvda(url), s)));
+    const entries: Record<string, unknown> = url.pathname === '/v2/stocks/snapshots' ? body : body.bars;
+    for (const s of symbols.filter((s) => override[s])) {
+      const entry = override[s](entries[s]);
+      if (entry === undefined) delete entries[s];
+      else entries[s] = entry;
+    }
+    return json(body);
   };
   return { fetch, requests };
 }
