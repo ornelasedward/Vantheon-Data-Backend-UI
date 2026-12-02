@@ -57,6 +57,37 @@ describe('market hub client', () => {
     expect([a.length, b.length]).toEqual([1, 1]);
   });
 
+  it('a later subscriber to a watched symbol gets its last status at once (the server only sends it on subscribe)', () => {
+    const h = hub();
+    const offA = h.subscribe('AAPL', () => {});
+    const ws = FakeSocket.instances[0];
+    ws.open();
+    const live: HubEnvelope = { kind: 'status', symbol: 'AAPL', status: 'live', asOf: '2026-12-01T15:00:00.000Z' };
+    ws.push(live);
+    const b: HubEnvelope[] = [];
+    h.subscribe('AAPL', (e) => b.push(e));
+    expect(b).toEqual([live]);
+    expect(ws.sent).toEqual([{ action: 'subscribe', symbol: 'AAPL' }]);
+
+    // Forgotten after the socket drops (the server resends it on resubscribe)...
+    ws.drop();
+    const c: HubEnvelope[] = [];
+    h.subscribe('AAPL', (e) => c.push(e));
+    expect(c).toEqual([]);
+    offA();
+
+    // ...and once nobody watches the symbol.
+    const h2 = hub();
+    const off = h2.subscribe('NVDA', () => {});
+    const ws2 = FakeSocket.instances.at(-1)!;
+    ws2.open();
+    ws2.push({ ...live, symbol: 'NVDA' });
+    off();
+    const d: HubEnvelope[] = [];
+    h2.subscribe('NVDA', (e) => d.push(e));
+    expect(d).toEqual([]);
+  });
+
   it('only the last unsubscribe sends unsubscribe', () => {
     const h = hub();
     const offA = h.subscribe('AAPL', () => {});
