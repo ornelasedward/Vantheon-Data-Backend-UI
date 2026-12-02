@@ -28,10 +28,12 @@ const SNAPSHOT_CHUNK = 100;
 const BARS_1D_CHUNK = 20;
 
 // Upstream shapes, parsed at the boundary. Extra fields (n, vw, quote, minute bar) are dropped.
+// A batch envelope is loose and each symbol is checked on its own, so one bad symbol fails only itself.
 const Bar = z.object({ t: z.string(), o: z.number(), h: z.number(), l: z.number(), c: z.number(), v: z.number() });
+const Bars = z.array(Bar);
 const RawSnapshot = z.object({ latestTrade: z.object({ p: z.number(), t: z.string() }), dailyBar: Bar, prevDailyBar: Bar });
-const Snapshots = z.record(z.string(), RawSnapshot);
-const BarsPage = z.object({ bars: z.record(z.string(), z.array(Bar)).nullable(), next_page_token: z.string().nullable() });
+const Snapshots = z.record(z.string(), z.unknown());
+const BarsPage = z.object({ bars: z.record(z.string(), z.unknown()).nullable(), next_page_token: z.string().nullable() });
 const Assets = z.array(z.object({ symbol: z.string(), name: z.string(), tradable: z.boolean(), exchange: z.string(), status: z.string() }));
 
 // YTD starts on Jan 1 New York (rangeStartDate), not a fixed number of days back.
@@ -96,12 +98,18 @@ function createClient(
       if (!budget.tryTake()) refuse(path);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), host.timeoutMs);
-      let res: Response;
+      let res: Response | undefined;
+      let body: unknown;
       try {
         opts.onCall?.(path);
         res = await fetchFn(url, { headers, signal: controller.signal });
+        // The timeout covers the body too: a body that stalls aborts like a response that stalls.
+        if (res.ok) body = await res.json();
       } catch (err) {
-        if (!controller.signal.aborted) throw new UpstreamError(`alpaca ${path}: ${(err as Error).message}`, 'alpaca');
+        if (!controller.signal.aborted) {
+          if (res) throw new UpstreamError(`alpaca ${path}: response is not JSON`, 'alpaca');
+          throw new UpstreamError(`alpaca ${path}: ${(err as Error).message}`, 'alpaca');
+        }
         if (attempt >= MAX_RETRIES) throw new UpstreamError(`alpaca ${path}: timed out after ${host.timeoutMs} ms`, 'alpaca');
         await sleep(backoffMs(attempt, null));
         continue;
@@ -109,13 +117,7 @@ function createClient(
         clearTimeout(timer);
       }
 
-      if (res.ok) {
-        try {
-          return await res.json();
-        } catch {
-          throw new UpstreamError(`alpaca ${path}: response is not JSON`, 'alpaca');
-        }
-      }
+      if (res.ok) return body;
       if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
         await sleep(backoffMs(attempt, res.headers.get('retry-after')));
         continue;
@@ -126,10 +128,11 @@ function createClient(
 }
 
 // Collects symbols for `windowMs` after the first one, dedupes them and runs `load` once per chunk; each
-// caller gets its own symbol's value (absent → null). A rejected chunk rejects every caller in it with the
-// same error, and the cache (cached()) then serves each key its own last-good value.
+// caller gets its own symbol's value (absent → null), or rejects with its own symbol's Error. A rejected
+// chunk rejects every caller in it with the same error, and the cache (cached()) then serves each key its
+// own last-good value.
 function createBatcher<V>(
-  load: (symbols: string[]) => Promise<Map<string, V>>,
+  load: (symbols: string[]) => Promise<Map<string, V | Error>>,
   opts: { windowMs: number; chunk: number },
 ): (symbol: string) => Promise<V | null> {
   type Waiter = { resolve: (value: V | null) => void; reject: (err: unknown) => void };
@@ -140,7 +143,11 @@ function createBatcher<V>(
     for (let i = 0; i < symbols.length; i += opts.chunk) {
       const chunk = symbols.slice(i, i + opts.chunk);
       load(chunk).then(
-        (values) => chunk.forEach((s) => batch.get(s)!.forEach((w) => w.resolve(values.get(s) ?? null))),
+        (values) =>
+          chunk.forEach((s) => {
+            const value = values.get(s);
+            batch.get(s)!.forEach((w) => (value instanceof Error ? w.reject(value) : w.resolve(value ?? null)));
+          }),
         (err) => chunk.forEach((s) => batch.get(s)!.forEach((w) => w.reject(err))),
       );
     }
@@ -210,42 +217,76 @@ export function createAlpacaProvider(
     return { quote, dayHigh: daily.h, dayLow: daily.l, dayVolume: daily.v, prevClose: snap.prevDailyBar.c, todayBar };
   }
 
+  // One symbol of a snapshots answer: absent, or no latestTrade/dailyBar/prevDailyBar yet (null or missing)
+  // → null (unknown symbol); present but malformed → that symbol's UpstreamError.
+  function snapshotOf(symbol: string, raw: unknown): Snapshot | null | UpstreamError {
+    if (raw == null) return null;
+    const fields = raw as Record<string, unknown>;
+    if (typeof raw === 'object' && (fields.latestTrade == null || fields.dailyBar == null || fields.prevDailyBar == null)) return null;
+    const snap = RawSnapshot.safeParse(raw);
+    if (!snap.success) return new UpstreamError(`alpaca /v2/stocks/snapshots: unexpected shape for ${symbol}`, 'alpaca');
+    return toSnapshot(symbol, snap.data);
+  }
+
   // Split-adjusted bars per symbol, ascending, following next_page_token up to MAX_PAGES. A page holds
-  // bars for any of the symbols, so each symbol's bars are merged across pages.
-  async function fetchBarsMany(symbols: string[], query: Record<string, string>): Promise<Map<string, Candle[]>> {
+  // bars for any of the symbols, so each symbol's bars are merged across pages. A symbol whose bars are
+  // malformed on any page is its own UpstreamError, and later pages skip it.
+  async function fetchBarsMany(symbols: string[], query: Record<string, string>): Promise<Map<string, Candle[] | UpstreamError>> {
     const path = '/v2/stocks/bars';
     const params: Record<string, string> = { symbols: symbols.join(','), ...query, adjustment: 'split', sort: 'asc', limit: '10000' };
-    const raw = new Map<string, z.infer<typeof Bar>[]>(symbols.map((s) => [s, []]));
+    const raw = new Map<string, z.infer<typeof Bar>[] | UpstreamError>(symbols.map((s) => [s, []]));
     for (let page = 0; page < MAX_PAGES; page++) {
       const body = parse(BarsPage, await get(path, params), path);
-      for (const s of symbols) raw.get(s)!.push(...(body.bars?.[s] ?? []));
+      for (const s of symbols) {
+        const merged = raw.get(s)!;
+        const entry = body.bars?.[s];
+        if (merged instanceof UpstreamError || entry == null) continue;
+        const bars = Bars.safeParse(entry);
+        if (bars.success) merged.push(...bars.data);
+        else raw.set(s, new UpstreamError(`alpaca ${path}: unexpected shape for ${s}`, 'alpaca'));
+      }
       if (!body.next_page_token) break;
       params.page_token = body.next_page_token;
     }
-    return new Map([...raw].map(([s, bars]) => [s, bars.map((b) => ({ t: Date.parse(b.t), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }))]));
+    return new Map(
+      [...raw].map(([s, bars]) => [
+        s,
+        bars instanceof UpstreamError ? bars : bars.map((b) => ({ t: Date.parse(b.t), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v })),
+      ]),
+    );
   }
 
-  const fetchBars = async (symbol: string, query: Record<string, string>) => (await fetchBarsMany([symbol], query)).get(symbol)!;
+  async function fetchBars(symbol: string, query: Record<string, string>): Promise<Candle[]> {
+    const bars = (await fetchBarsMany([symbol], query)).get(symbol)!;
+    if (bars instanceof UpstreamError) throw bars;
+    return bars;
+  }
 
   const windowMs = opts.batchWindowMs ?? BATCH_WINDOW_MS;
 
-  const snapshotBatch = createBatcher(
+  const snapshotBatch = createBatcher<Snapshot>(
     async (symbols) => {
       const path = '/v2/stocks/snapshots';
       const snaps = parse(Snapshots, await get(path, { symbols: symbols.join(',') }), path);
-      return new Map(symbols.filter((s) => snaps[s]).map((s) => [s, toSnapshot(s, snaps[s])]));
+      const result = new Map<string, Snapshot | UpstreamError>();
+      for (const s of symbols) {
+        const snap = snapshotOf(s, snaps[s]);
+        if (snap) result.set(s, snap);
+      }
+      return result;
     },
     { windowMs, chunk: SNAPSHOT_CHUNK },
   );
 
-  // 1D: the last New York session of each symbol's 5Min bars; no bars → absent (null).
-  const bars1DBatch = createBatcher(
+  // 1D: the last New York session of each symbol's 5Min bars; no bars → absent (null); malformed → its error.
+  const bars1DBatch = createBatcher<Candle[]>(
     async (symbols) => {
       const start = new Date(now().getTime() - BARS['1D'].days! * DAY_MS).toISOString();
       const many = await fetchBarsMany(symbols, { timeframe: BARS['1D'].timeframe, start });
-      const result = new Map<string, Candle[]>();
+      const result = new Map<string, Candle[] | UpstreamError>();
       for (const [s, bars] of many) {
-        if (bars.length === 0) continue;
+        if (bars instanceof UpstreamError) result.set(s, bars);
+        if (bars instanceof UpstreamError || bars.length === 0) continue;
         const last = nyDate(bars.at(-1)!.t);
         result.set(s, bars.filter((b) => nyDate(b.t) === last));
       }

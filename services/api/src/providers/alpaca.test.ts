@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UpstreamError } from '../errors';
+import { cached, MemoryCacheStore } from '../cache/store';
+import { keys } from '../cache/keys';
 import { createAlpacaAssetsProvider, createAlpacaProvider } from './alpaca';
 import { BudgetExceededError, createRateBudget } from './budget';
 import bars1Day from './__fixtures__/alpaca/bars-1day.json';
@@ -248,6 +250,140 @@ describe('alpaca provider: batching', () => {
     await p.getSnapshot('NVDA');
     await p.getSnapshot('AMD');
     expect(requests.map((r) => r.url.searchParams.get('symbols'))).toEqual(['NVDA', 'AMD']);
+  });
+});
+
+describe('alpaca provider: per-symbol validation and body timeout', () => {
+  // A 200 whose body never finishes; it errors only once the request is aborted.
+  const stalledBody = (_url: string | URL | Request, init?: RequestInit) =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream({
+          start: (c) => init?.signal?.addEventListener('abort', () => c.error(new Error('aborted'))),
+        }),
+        { status: 200 },
+      ),
+    );
+
+  it('one incomplete symbol does not fail its snapshot batch', async () => {
+    const { fetch, requests } = fakeAlpaca({ symbols: ['AAPL'], override: { NEWIPO: (s) => ({ ...(s as object), dailyBar: null }) } });
+    const p = provider(fetch);
+    const [nvda, aapl, newipo] = await Promise.all(['NVDA', 'AAPL', 'NEWIPO'].map((s) => p.getSnapshot(s)));
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url.pathname).toBe('/v2/stocks/snapshots');
+    expect([nvda?.quote.symbol, aapl?.quote.symbol]).toEqual(['NVDA', 'AAPL']);
+    expect(newipo).toBeNull();
+  });
+  it('a malformed symbol rejects only its own caller', async () => {
+    const malformed = (s: unknown) => {
+      const snap = s as { latestTrade: object };
+      return { ...snap, latestTrade: { ...snap.latestTrade, p: '156.75' } };
+    };
+    const { fetch, requests } = fakeAlpaca({ symbols: ['AAPL'], override: { NEWIPO: malformed } });
+    const p = provider(fetch);
+    const [nvda, aapl, newipo] = await Promise.all(['NVDA', 'AAPL', 'NEWIPO'].map((s) => p.getSnapshot(s).catch((e) => e)));
+    expect([nvda?.quote.symbol, aapl?.quote.symbol]).toEqual(['NVDA', 'AAPL']);
+    expect(newipo).toBeInstanceOf(UpstreamError);
+    expect(newipo.message).toBe('alpaca /v2/stocks/snapshots: unexpected shape for NEWIPO');
+    expect(requests).toHaveLength(1);
+  });
+  it('1D bars are validated per symbol', async () => {
+    const { fetch, requests } = fakeAlpaca({ symbols: ['AAPL'], override: { NEWIPO: () => null, BAD: () => [{ t: 1 }] } });
+    const p = provider(fetch);
+    const [nvda, aapl, newipo, bad] = await Promise.all(['NVDA', 'AAPL', 'NEWIPO', 'BAD'].map((s) => p.getBars(s, '1D').catch((e) => e)));
+    const session = ['2026-12-01T14:30:00.000Z', '2026-12-01T14:35:00.000Z', '2026-12-01T20:55:00.000Z'];
+    expect(nvda.map((b: { t: number }) => new Date(b.t).toISOString())).toEqual(session);
+    expect(aapl.map((b: { t: number }) => new Date(b.t).toISOString())).toEqual(session);
+    expect(newipo).toBeNull();
+    expect(bad).toBeInstanceOf(UpstreamError);
+    expect(bad.message).toBe('alpaca /v2/stocks/bars: unexpected shape for BAD');
+    // One request and its second page, for all four symbols.
+    expect(requests).toHaveLength(2);
+    expect(requests[0].url.searchParams.get('symbols')!.split(',').sort()).toEqual(['AAPL', 'BAD', 'NEWIPO', 'NVDA']);
+  });
+  it('a stalled body aborts at the timeout', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(stalledBody);
+    const p = provider(fetch);
+    let settled = 0;
+    const results = ['NVDA', 'AAPL'].map((s) =>
+      p.getSnapshot(s).then(
+        (v) => ((settled++), v),
+        (e) => ((settled++), e),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const [nvda, aapl] = await Promise.all(results);
+    expect(nvda).toBeInstanceOf(UpstreamError);
+    expect(nvda.message).toBe('alpaca /v2/stocks/snapshots: timed out after 5000 ms');
+    expect(aapl).toBe(nvda);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it('a stalled body does not leave the cache key in flight', async () => {
+    vi.useFakeTimers();
+    let stall = true;
+    const good = fakeAlpaca().fetch;
+    const fetch = vi.fn((url: string | URL | Request, init?: RequestInit) => (stall ? stalledBody(url, init) : good(url, init)));
+    const p = provider(fetch);
+    const store = new MemoryCacheStore();
+    const read = () => cached(store, keys.snapshot('NVDA'), 5, () => p.getSnapshot('NVDA')).catch((e) => e);
+
+    const first = read();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await first).toBeInstanceOf(UpstreamError);
+    expect(fetch).toHaveBeenCalledTimes(3);
+
+    // A new read starts a new fetch rather than awaiting a stuck one.
+    const second = read();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await second).toBeInstanceOf(UpstreamError);
+
+    // Seeded with a good value, a stalled refresh past the TTL serves it as stale.
+    stall = false;
+    const seeded = read();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await seeded).toMatchObject({ stale: false, value: { quote: { symbol: 'NVDA' } } });
+    stall = true;
+    await vi.advanceTimersByTimeAsync(6000);
+    const stale = read();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await stale).toMatchObject({ stale: true, value: { quote: { symbol: 'NVDA' } } });
+  });
+});
+
+describe('alpaca provider: per-symbol snapshot validation table', () => {
+  type Raw = Record<string, unknown> & { latestTrade: Record<string, unknown>; dailyBar: Record<string, unknown> };
+  const without = (s: Raw, field: string) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== field));
+  // Each case rewrites TEST's snapshot; NVDA, a complete neighbour, is in the same batch.
+  const CASES: { name: string; override: (s: Raw) => unknown; expected: 'snapshot' | 'null' | 'error' }[] = [
+    { name: 'complete', override: (s) => s, expected: 'snapshot' },
+    { name: 'latestTrade null', override: (s) => ({ ...s, latestTrade: null }), expected: 'null' },
+    { name: 'dailyBar null', override: (s) => ({ ...s, dailyBar: null }), expected: 'null' },
+    { name: 'prevDailyBar null', override: (s) => ({ ...s, prevDailyBar: null }), expected: 'null' },
+    { name: 'latestTrade missing', override: (s) => without(s, 'latestTrade'), expected: 'null' },
+    { name: 'dailyBar missing', override: (s) => without(s, 'dailyBar'), expected: 'null' },
+    { name: 'prevDailyBar missing', override: (s) => without(s, 'prevDailyBar'), expected: 'null' },
+    { name: 'latestTrade.p a string', override: (s) => ({ ...s, latestTrade: { ...s.latestTrade, p: '156.75' } }), expected: 'error' },
+    { name: 'dailyBar.c null', override: (s) => ({ ...s, dailyBar: { ...s.dailyBar, c: null } }), expected: 'error' },
+    { name: 'extra fields', override: (s) => ({ ...s, extra: { x: 1 }, latestTrade: { ...s.latestTrade, extra: true } }), expected: 'snapshot' },
+    { name: 'snapshot null', override: () => null, expected: 'null' },
+    { name: 'symbol absent', override: () => undefined, expected: 'null' },
+  ];
+
+  it.each(CASES)('$name → $expected, the neighbour resolves', async ({ override, expected }) => {
+    const { fetch, requests } = fakeAlpaca({ override: { TEST: (s) => override(s as Raw) } });
+    const p = provider(fetch);
+    const [nvda, test] = await Promise.all(['NVDA', 'TEST'].map((s) => p.getSnapshot(s).catch((e) => e)));
+    expect(nvda?.quote.symbol).toBe('NVDA');
+    expect(requests).toHaveLength(1);
+    if (expected === 'snapshot') expect(test?.quote.symbol).toBe('TEST');
+    if (expected === 'null') expect(test).toBeNull();
+    if (expected === 'error') expect(test).toBeInstanceOf(UpstreamError);
   });
 });
 
