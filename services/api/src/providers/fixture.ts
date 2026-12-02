@@ -34,6 +34,19 @@ export interface MarketProvider {
   dailyHistory?: DailyHistory;
 }
 
+// One row of the tradable US equity list; name as the provider gives it.
+// Class: shared, slow (symbol list). Truth: Alpaca Trading API. Cache: 24 h, last-good on failure.
+export interface Asset {
+  symbol: string;
+  name: string;
+}
+
+// Throws UpstreamError.
+export interface AssetsProvider {
+  name: string;
+  listAssets(): Promise<Asset[]>;
+}
+
 // Wraps the lib/ fixtures. A real provider sits next to this one later; this stays for tests and fallback.
 export function createFixtureProvider(now: () => Date = () => new Date()): MarketProvider {
   return {
