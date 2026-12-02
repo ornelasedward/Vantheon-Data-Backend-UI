@@ -11,9 +11,9 @@ import { loadConfig, type Config } from './config';
 import { openDatabase, resolveDatabasePath } from './db/client';
 import { checkSchema, migrate } from './db/migrate';
 import { clientErrorHandler, frameworkErrors, registerErrorHandler } from './errors';
-import { createAlpacaProvider } from './providers/alpaca';
+import { createAlpacaAssetsProvider, createAlpacaProvider } from './providers/alpaca';
 import { createAlpacaStream, type AlpacaStream } from './providers/alpaca-stream';
-import { fixtureProvider, type MarketProvider } from './providers/fixture';
+import { fixtureProvider, type AssetsProvider, type MarketProvider } from './providers/fixture';
 import { createRouterProvider } from './providers/router';
 import { createUpstreamCounter } from './providers/upstream-calls';
 import { chatRoutes } from './routes/chat';
@@ -27,20 +27,53 @@ import { createLiveService } from './services/live';
 import { createDailyBarsService } from './services/daily-bars';
 import { createSymbolsService } from './services/symbols';
 import { createWatchlistsService } from './services/watchlists';
+import { createUniverseService } from './services/universe';
+
+type UpstreamCounter = ReturnType<typeof createUpstreamCounter>;
 
 // Live Alpaca (IEX) for stocks when both keys are set, crypto stays on fixtures; otherwise fixtures only.
 // Every Alpaca HTTP call is logged with a running count ("upstream call", upstreamCalls).
-function pickProvider(app: FastifyInstance, config: Config, now: () => Date): MarketProvider {
+// `nameOf`: company names from the asset list.
+function pickProvider(
+  app: FastifyInstance,
+  config: Config,
+  now: () => Date,
+  counter: UpstreamCounter,
+  nameOf: (symbol: string) => string | undefined,
+  fetchFn?: typeof fetch,
+): MarketProvider {
   const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = config;
   if (!keyId || !secretKey) {
     app.log.info('market data: fixture (no Alpaca keys)');
     return fixtureProvider;
   }
   app.log.info('market data: alpaca-iex');
-  const counter = createUpstreamCounter(app.log);
   return createRouterProvider(
-    createAlpacaProvider({ keyId, secretKey, now, log: app.log, onCall: (path) => counter.record('alpaca', path) }),
+    createAlpacaProvider({ keyId, secretKey, fetch: fetchFn, now, nameOf, log: app.log, onCall: (path) => counter.record('alpaca', path) }),
   );
+}
+
+// Alpaca's tradable US equity list (Trading API, read-only) when both keys are set; otherwise chat
+// resolves the fixtures only.
+function pickAssets(
+  app: FastifyInstance,
+  config: Config,
+  now: () => Date,
+  counter: UpstreamCounter,
+  fetchFn?: typeof fetch,
+): AssetsProvider | null {
+  const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = config;
+  if (!keyId || !secretKey) return null;
+  app.log.info(`asset list: ${config.ALPACA_TRADING_URL}`);
+  return createAlpacaAssetsProvider({
+    keyId,
+    secretKey,
+    baseUrl: config.ALPACA_TRADING_URL,
+    fetch: fetchFn,
+    now,
+    log: app.log,
+    onCall: (path) => counter.record('alpaca', path),
+  });
 }
 
 // One Alpaca market-data socket per process, only with both keys (crypto is never streamed).
@@ -57,6 +90,8 @@ const isTestFeed = (url: string) => new URL(url).pathname === '/v2/test';
 export async function buildApp(
   deps: {
     provider?: MarketProvider;
+    // Tests: Alpaca's HTTP (market data and the asset list) when the config has keys.
+    fetch?: typeof fetch;
     store?: CacheStore;
     config?: Config;
     now?: () => Date;
@@ -102,12 +137,23 @@ export async function buildApp(
     reply.header('cache-control', 'no-store');
     return { status: 'ok' };
   });
-  const provider = deps.provider ?? pickProvider(app, config, now);
+  const store =
+    deps.store ??
+    new MemoryCacheStore(Date.now, { maxEntries: config.CACHE_MAX_ENTRIES, lastGoodMaxEntries: config.LAST_GOOD_MAX_ENTRIES });
+  const counter = createUpstreamCounter(app.log);
+  const universe = createUniverseService(
+    pickAssets(app, config, now, counter, deps.fetch),
+    store,
+    app.log,
+    () => now().getTime(),
+  );
+  // Fire-and-forget: the first chat message waits on the same load (single-flight) if it is still running.
+  void universe.warm();
+  const provider = deps.provider ?? pickProvider(app, config, now, counter, universe.nameOf, deps.fetch);
   // Closed daily bars persist in SQLite when the provider has history (Alpaca equities); fixtures stay in memory.
   const symbols = createSymbolsService(
     provider,
-    deps.store ??
-      new MemoryCacheStore(Date.now, { maxEntries: config.CACHE_MAX_ENTRIES, lastGoodMaxEntries: config.LAST_GOOD_MAX_ENTRIES }),
+    store,
     now,
     provider.dailyHistory && createDailyBarsService(db, provider.dailyHistory, now),
   );
@@ -130,7 +176,7 @@ export async function buildApp(
   app.addHook('onClose', async () => live.close());
   await app.register(marketHubRoutes, { prefix: '/hubs', live, corsOrigin: config.CORS_ORIGIN });
   const conversations = createConversationsService(db, now);
-  await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols), conversations });
+  await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols, universe), conversations });
   await app.register(conversationRoutes, { prefix: '/api/conversations', service: conversations });
   await app.register(watchlistRoutes, {
     prefix: '/api/watchlists',

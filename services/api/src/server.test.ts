@@ -26,6 +26,7 @@ const config = {
   TRUST_PROXY: 'off' as const,
   CACHE_MAX_ENTRIES: 2000,
   LAST_GOOD_MAX_ENTRIES: 2000,
+  ALPACA_TRADING_URL: 'https://paper-api.alpaca.markets',
   ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex',
   ALPACA_STREAM_MAX_SYMBOLS: 30,
 };
@@ -153,6 +154,45 @@ describe('POST /api/chat', () => {
     const res = await post('<message/>', 'application/xml');
     expect(res.statusCode).toBe(400);
     expectErrorBody(res.json(), 'INVALID_BODY');
+  });
+});
+
+describe('POST /api/chat: any US stock', () => {
+  // Keys set, Alpaca (market data and the asset list) answered by the fake, no stream.
+  const alpacaApp = () =>
+    app({ config: { ...config, ALPACA_API_KEY_ID: 'k', ALPACA_API_SECRET_KEY: 's' }, fetch: fakeAlpaca().fetch, stream: null });
+  const say = async (a: Awaited<ReturnType<typeof app>>, message: string) =>
+    (await a.inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message } })).json();
+  const HELP = 'I can look up a stock or crypto price. Try “how is NVDA doing?”';
+
+  it('answers a non-fixture stock with its card and company name', async () => {
+    const res = await (await alpacaApp()).inject({
+      method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message: 'how is AMD doing' },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    const view = SymbolView.parse(body.view);
+    expect(view.quote.symbol).toBe('AMD');
+    expect(view.quote.name).toBe('Advanced Micro Devices, Inc.');
+    expect(view.quote.source).toBe('alpaca-iex');
+    expect(body.text.startsWith('Advanced Micro Devices, Inc. is ')).toBe(true);
+  });
+  it('says it could not find an unknown ticker, without a card', async () => {
+    const body = await say(await alpacaApp(), 'ZZZZ');
+    expect(body.text).toBe("I couldn't find ZZZZ.");
+    expect(body.view).toBeUndefined();
+  });
+  it('answers help text when the message names no symbol', async () => {
+    const body = await say(await alpacaApp(), 'is it a good day');
+    expect(body.text).toBe(HELP);
+    expect(body.view).toBeUndefined();
+  });
+  it('keeps the fixture behaviour without keys', async () => {
+    const a = await app({ provider: fixtureProvider });
+    expect(SymbolView.parse((await say(a, 'how is NVDA doing')).view).quote.name).toBe('NVIDIA Corp.');
+    const amd = await say(a, 'AMD');
+    expect(amd.text).toBe(HELP);
+    expect(amd.view).toBeUndefined();
   });
 });
 
