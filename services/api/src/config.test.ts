@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from './config';
 import { buildApp } from './server';
@@ -35,6 +37,18 @@ describe('loadConfig', () => {
     for (const value of ['true', 'maybe', 'Cloudflare']) {
       expect(() => loadConfig(env({ TRUST_PROXY: value }))).toThrow('TRUST_PROXY must be off, cloudflare or nginx');
     }
+  });
+  it('starts with .env.example copied as is: every empty value counts as unset', () => {
+    const example = parseEnv(readFileSync(new URL('../../../.env.example', import.meta.url), 'utf8')) as Record<string, string>;
+    expect(loadConfig(env(example))).toEqual({
+      API_PORT: 4000,
+      CORS_ORIGIN: 'http://localhost:3000',
+      DATABASE_PATH: 'services/api/data/market-chat.db',
+      RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
+      TRUST_PROXY: 'off',
+      CACHE_MAX_ENTRIES: 2000,
+      LAST_GOOD_MAX_ENTRIES: 2000,
+    });
   });
   for (const name of ['RATE_LIMIT_SYMBOLS_PER_MINUTE', 'CACHE_MAX_ENTRIES', 'LAST_GOOD_MAX_ENTRIES']) {
     it(`fails fast on ${name}=0 or abc`, () => {
