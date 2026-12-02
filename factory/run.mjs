@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFi
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.noDeprecation = true; // shell:true is needed on Windows for .cmd shims; args are quoted by us
 const factoryDir = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(factoryDir, '..');
 const jobsDir = join(factoryDir, 'jobs');
@@ -96,8 +97,10 @@ function agentArgs(spec, job) {
     return [...a, ...spec.extraArgs];
   }
   if (spec.provider === 'codex') {
-    const a = ['exec', '-C', job.worktree, '-s', 'workspace-write', '--add-dir', dir,
-      '-c', 'sandbox_workspace_write.network_access=true', '-c', 'approval_policy="never"', '--skip-git-repo-check'];
+    // --approve-for-me: Codex's own reviewer approves each command or write outside the
+    // sandbox (its counterpart to Claude's auto mode). A fixed workspace-write sandbox
+    // rejects every shell command on Windows, so it isn't used.
+    const a = ['exec', '-C', job.worktree, '--approve-for-me', '--add-dir', dir, '--skip-git-repo-check'];
     if (spec.model) a.push('-m', spec.model);
     return [...a, ...spec.extraArgs, '-'];
   }
@@ -171,6 +174,10 @@ function commitBuild(cfg, job) {
   const wt = job.worktree;
   tryGit(['add', '-A'], wt);
   for (const f of cfg.copyFiles || []) tryGit(['reset', '-q', '--', f], wt);
+  // Tools drop new files nobody asked for (next dev writes AGENTS.md, for one): never commit
+  // these when they are new. Edits to a tracked copy still go in.
+  const added = (tryGit(['diff', '--cached', '--name-only', '--diff-filter=A'], wt).out || '').split('\n');
+  for (const f of added) if ((cfg.neverCommitNew || []).includes(f.trim())) tryGit(['reset', '-q', '--', f.trim()], wt);
   if (!tryGit(['diff', '--cached', '--quiet'], wt).ok) {
     const title = (read(join(jobDir(job.id), 'build.md')).match(/^#\s*Build:\s*(.+)$/m) || [])[1] || job.request.slice(0, 60);
     const r = tryGit(['commit', '-q', '-m', `factory(${job.id}): ${title.trim()} (round ${job.round + 1})`], wt);
@@ -356,7 +363,7 @@ function doctor() {
     const cmd = cfg.providers[p]?.command || p;
     check(`${p} installed`, () => run(`${cmd} --version`));
     if (p === 'claude') check('claude signed in', () => { const s = JSON.parse(run(`${cmd} auth status`)); if (!s.loggedIn) throw new Error('run: claude auth login'); return s.authMethod; });
-    if (p === 'codex') check('codex signed in', () => { const s = run(`${cmd} login status`); if (!/logged in/i.test(s)) throw new Error('run: codex login'); return s; });
+    if (p === 'codex') check('codex signed in', () => { const s = run(`${cmd} login status 2>&1`); if (!/logged in/i.test(s)) throw new Error('run: codex login'); return s; });
   }
   for (const [role, r] of Object.entries(cfg.roles)) console.log(`      ${role.padEnd(12)} ${roleSpec(cfg, role).provider} ${roleSpec(cfg, role).model || '(default model)'}`);
   console.log(ok ? '\nReady.' : '\nFix the FAIL lines first.');
