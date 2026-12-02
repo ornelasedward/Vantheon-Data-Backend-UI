@@ -18,6 +18,8 @@ const BARS_CACHE: Record<Range, string> = {
   '1D': 'public, s-maxage=60, stale-while-revalidate=300',
   '1W': 'public, s-maxage=300, stale-while-revalidate=3600',
   '1M': 'public, s-maxage=300, stale-while-revalidate=3600',
+  '3M': 'public, s-maxage=300, stale-while-revalidate=3600',
+  YTD: 'public, s-maxage=300, stale-while-revalidate=3600',
   '1Y': 'public, s-maxage=300, stale-while-revalidate=3600',
 };
 
