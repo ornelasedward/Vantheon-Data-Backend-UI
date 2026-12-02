@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatStat, getSymbolView, SymbolView } from './symbol-view';
-import { money } from '@/components/quote-card';
+import { money } from './format';
 
 const now = new Date('2026-12-01T15:00:00Z');
 
