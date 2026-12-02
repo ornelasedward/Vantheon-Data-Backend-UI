@@ -8,9 +8,13 @@ import type { MarketProvider, Snapshot } from '../providers/fixture';
 
 // TTLs (seconds), one per upstream call. Snapshot: live quote while the market is open (and crypto
 // always); held until the next open while an equity market is closed. 1D bars: today's candles.
-// 1W/1M/1Y: closed history, which never changes.
+// 1M/1Y: closed history, which never changes. 1W: its last hourly bar forms during a session, so 5 min
+// while the market is open; 4 h (and never past the next open) while it is closed.
 export const SNAPSHOT_TTL = 5;
 export const BARS_TTL: Record<Range, number> = { '1D': 60, '1W': 14_400, '1M': 14_400, '1Y': 14_400 };
+export const BARS_1W_OPEN_TTL = 300;
+
+const secondsUntilOpen = (at: Date) => Math.ceil((nextMarketOpen(at).getTime() - at.getTime()) / 1000);
 
 export type SymbolsService = ReturnType<typeof createSymbolsService>;
 
@@ -38,11 +42,18 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
   function snapshotTtl(snap: Snapshot | null): number {
     const at = now();
     if (snap?.quote.assetClass !== 'equity' || isMarketOpen(at)) return SNAPSHOT_TTL;
-    return Math.max(SNAPSHOT_TTL, Math.ceil((nextMarketOpen(at).getTime() - at.getTime()) / 1000));
+    return Math.max(SNAPSHOT_TTL, secondsUntilOpen(at));
+  }
+
+  function barsTtl(range: Range): number {
+    if (range !== '1W') return BARS_TTL[range];
+    const at = now();
+    if (isMarketOpen(at)) return BARS_1W_OPEN_TTL;
+    return Math.min(BARS_TTL['1W'], secondsUntilOpen(at));
   }
 
   const bars = (symbol: string, range: Range) =>
-    read(symbol, keys.bars(symbol, range), BARS_TTL[range], () => provider.getBars(symbol, range));
+    read(symbol, keys.bars(symbol, range), () => barsTtl(range), () => provider.getBars(symbol, range));
 
   return {
     // One cached read per upstream call; a refresh inside the bars TTL costs one snapshot call.

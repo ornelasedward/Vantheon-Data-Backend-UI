@@ -46,7 +46,7 @@ type Step = {
   expect: { snapshot: number; bars: number; http: number; result: string };
 };
 
-// Expected counts are per step (deltas). Bars: 1D 60 s, 1W/1M/1Y 4 h. Snapshot: 5 s open, until the next open closed.
+// Expected counts are per step (deltas). Bars: 1D 60 s, 1M/1Y 4 h, 1W 5 min open / 4 h closed (to the next open). Snapshot: 5 s open, until the next open closed.
 const STEPS: Step[] = [
   { scenario: 'A', label: 'cold, market open (Tue 10:00 NY)', at: '2026-12-01T15:00:00Z', symbol: 'NVDA', range: '1M', expect: { snapshot: 1, bars: 2, http: 3, result: 'fresh' } },
   { scenario: 'A', label: 'warm, +3 s (inside snapshot TTL)', at: '2026-12-01T15:00:03Z', symbol: 'NVDA', range: '1M', expect: { snapshot: 0, bars: 0, http: 0, result: 'fresh' } },
@@ -65,6 +65,14 @@ const STEPS: Step[] = [
   { scenario: 'C', label: 'DST: Mon 09:30 EDT (13:30Z): refreshed', at: '2026-03-09T13:30:00Z', symbol: 'NVDA', range: '1M', expect: { snapshot: 1, bars: 0, http: 1, result: 'fresh' } },
   { scenario: 'D', label: 'crypto BTC cold, after hours', at: '2026-12-01T22:00:00Z', symbol: 'BTC', range: '1M', expect: { snapshot: 1, bars: 2, http: 0, result: 'fresh' } },
   { scenario: 'D', label: 'crypto BTC +5 s: refreshed (no hold)', at: '2026-12-01T22:00:05Z', symbol: 'BTC', range: '1M', expect: { snapshot: 1, bars: 0, http: 0, result: 'fresh' } },
+  { scenario: 'F', label: '1W cold, market open (Tue 10:00 NY)', at: '2026-12-01T15:00:00Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 1, bars: 2, http: 3, result: 'fresh' } },
+  { scenario: 'F', label: '1W +4:59 open: bars held', at: '2026-12-01T15:04:59Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 1, bars: 0, http: 1, result: 'fresh' } },
+  { scenario: 'F', label: '1W +5 min open: 1W bars refreshed', at: '2026-12-01T15:05:00Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 0, bars: 1, http: 1, result: 'fresh' } },
+  { scenario: 'G', label: '1W cold, closed (Tue 17:00 NY)', at: '2026-12-01T22:00:00Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 1, bars: 2, http: 3, result: 'fresh' } },
+  { scenario: 'G', label: '1W closed +3:59:59: bars held', at: '2026-12-02T01:59:59Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 0, bars: 0, http: 0, result: 'fresh' } },
+  { scenario: 'G', label: '1W closed +4 h: bars refreshed', at: '2026-12-02T02:00:00Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 0, bars: 2, http: 2, result: 'fresh' } },
+  { scenario: 'G', label: '1W Wed 08:00 NY, closed: bars past 4 h reloaded, 1W only until the open', at: '2026-12-02T13:00:00Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 0, bars: 2, http: 2, result: 'fresh' } },
+  { scenario: 'G', label: '1W Wed 09:30 NY: held 1W expires at the open', at: '2026-12-02T14:30:00Z', symbol: 'NVDA', range: '1W', expect: { snapshot: 1, bars: 1, http: 2, result: 'fresh' } },
   { scenario: 'E', label: 'snapshot 401 with no last-good', at: '2026-12-01T15:00:00Z', symbol: 'NVDA', range: '1M', failSnapshots: true, expect: { snapshot: 1, bars: 2, http: 3, result: '502 ALPACA_UPSTREAM' } },
 ];
 
@@ -138,7 +146,7 @@ Alpaca JSON in \`services/api/src/providers/__fixtures__/alpaca/\`, no keys, no 
 One symbols service per scenario, one clock for the cache and the service. Counts are for that step only:
 provider \`getSnapshot\` calls, provider \`getBars\` calls, Alpaca HTTP requests (via \`onCall\`, pages and retries
 included). TTLs: snapshot 5 s open (crypto always), held until the next 09:30 New York while an equity market is
-closed; bars 1D 60 s, 1W/1M/1Y 4 h.
+closed; bars 1D 60 s, 1M/1Y 4 h, 1W 5 min while open and 4 h (never past the next open) while closed.
 
 | # | Scn | Step | Clock (UTC) | View | Snapshot calls | Bars calls | HTTP | Result | |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

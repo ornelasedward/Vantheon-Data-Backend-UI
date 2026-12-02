@@ -97,6 +97,42 @@ describe('symbols service: per-call cache', () => {
     await service.getBars('NVDA', '1Y');
     expect(calls.bars).toBe(4);
   });
+
+  it('refreshes 1W bars after 5 min while the market is open', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T15:00:00Z'); // Tue 10:00 New York, open
+    await service.getBars('NVDA', '1W');
+    c.t += 5 * 60 * SECOND - 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(1);
+    c.t += 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(2);
+  });
+
+  it('holds 1W bars for 4 h while the market is closed', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T22:00:00Z'); // Tue 17:00 New York, closed
+    await service.getBars('NVDA', '1W');
+    c.t += 4 * HOUR - 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(1);
+    c.t += 1;
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(2);
+  });
+
+  it('expires closed-market 1W bars at the next open', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-02T13:00:00Z'); // Wed 08:00 New York, opens in 1.5 h
+    await service.getBars('NVDA', '1W');
+    c.t = Date.parse('2026-12-02T14:29:59Z');
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(1);
+    c.t = Date.parse('2026-12-02T14:30:00Z');
+    await service.getBars('NVDA', '1W');
+    expect(calls.bars).toBe(2);
+  });
 });
 
 describe('symbols service: market closed', () => {
