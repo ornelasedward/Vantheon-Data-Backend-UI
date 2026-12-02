@@ -1,6 +1,6 @@
 import { DAILY_RANGES, rangeStartDate, type Candle, type DailyRange, type Range } from '@/lib/candles';
 import { buildSymbolView, type SymbolView } from '@/lib/symbol-view';
-import { cached, type CacheStore } from '../cache/store';
+import { cached, readEntry, writeEntry, type CacheStore } from '../cache/store';
 import { keys } from '../cache/keys';
 import { ApiError, UpstreamError } from '../errors';
 import { isMarketOpen, nextMarketOpen, nyDate } from '../market-hours';
@@ -14,6 +14,10 @@ import type { DailyBarsService } from './daily-bars';
 export const SNAPSHOT_TTL = 5;
 export const BARS_TTL: Record<Range, number> = { '1D': 60, '1W': 14_400, '1M': 14_400, '3M': 14_400, YTD: 14_400, '1Y': 14_400 };
 export const BARS_1W_OPEN_TTL = 300;
+// Grace windows (seconds) past each TTL: the old value is served at once while one background refresh
+// runs. None for a snapshot held until the next open, so the open never serves a closed-market quote.
+export const SNAPSHOT_GRACE = 30;
+export const BARS_GRACE: Record<Range, number> = { '1D': 60, '1W': 300, '1M': 300, '3M': 300, YTD: 300, '1Y': 300 };
 
 const secondsUntilOpen = (at: Date) => Math.ceil((nextMarketOpen(at).getTime() - at.getTime()) / 1000);
 
@@ -33,16 +37,22 @@ export function createSymbolsService(
   store: CacheStore,
   now: () => Date = () => new Date(),
   daily?: DailyBarsService,
+  log?: { warn(obj: object, msg: string): void },
 ) {
+  const clock = () => now().getTime();
+  const onRefreshError = (key: string, err: unknown) =>
+    log?.warn({ key, err: (err as Error).message }, 'background refresh failed, serving previous value');
+
   async function read<T>(
     symbol: string,
     key: string,
     ttlSeconds: number | ((value: T | null) => number),
+    graceSeconds: number | ((value: T | null) => number),
     load: () => Promise<T | null>,
   ) {
     let result: { value: T | null; stale: boolean };
     try {
-      result = await cached(store, key, ttlSeconds, load);
+      result = await cached(store, key, ttlSeconds, load, { graceSeconds, now: clock, onRefreshError });
     } catch (err) {
       throw upstreamError(err, provider);
     }
@@ -50,11 +60,15 @@ export function createSymbolsService(
     return { value: result.value, stale: result.stale };
   }
 
+  const heldToOpen = (snap: Snapshot | null, at: Date) => snap?.quote.assetClass === 'equity' && !isMarketOpen(at);
+
   function snapshotTtl(snap: Snapshot | null): number {
     const at = now();
-    if (snap?.quote.assetClass !== 'equity' || isMarketOpen(at)) return SNAPSHOT_TTL;
+    if (!heldToOpen(snap, at)) return SNAPSHOT_TTL;
     return Math.max(SNAPSHOT_TTL, secondsUntilOpen(at));
   }
+
+  const snapshotGrace = (snap: Snapshot | null): number => (heldToOpen(snap, now()) ? 0 : SNAPSHOT_GRACE);
 
   function barsTtl(range: Range): number {
     if (range !== '1W') return BARS_TTL[range];
@@ -64,8 +78,9 @@ export function createSymbolsService(
   }
 
   const bars = (symbol: string, range: Range) =>
-    read(symbol, keys.bars(symbol, range), () => barsTtl(range), () => provider.getBars(symbol, range));
-  const snapshot = (symbol: string) => read(symbol, keys.snapshot(symbol), snapshotTtl, () => provider.getSnapshot(symbol));
+    read(symbol, keys.bars(symbol, range), () => barsTtl(range), BARS_GRACE[range], () => provider.getBars(symbol, range));
+  const snapshot = (symbol: string) =>
+    read(symbol, keys.snapshot(symbol), snapshotTtl, snapshotGrace, () => provider.getSnapshot(symbol));
 
   const stored = (symbol: string) => (daily && provider.dailyHistory?.has(symbol) ? daily : null);
 
@@ -130,14 +145,15 @@ export function createSymbolsService(
     // A fresh provider read stored over the cached snapshot; used after the stream reconnects.
     async refreshSnapshot(symbol: string): Promise<Snapshot | null> {
       const snap = await provider.getSnapshot(symbol);
-      if (snap) await store.set(keys.snapshot(symbol), snap, snapshotTtl(snap));
+      if (snap) await writeEntry(store, keys.snapshot(symbol), snap, snapshotTtl(snap), snapshotGrace(snap), clock);
       return snap;
     },
     // Write-through of one streamed trade into the cached snapshot; null (nothing written) when no
-    // snapshot is cached, so the next REST read loads one. Kept fresh for SNAPSHOT_TTL while trades flow.
+    // snapshot is cached (past its grace window), so the next REST read loads one. Kept fresh for
+    // SNAPSHOT_TTL while trades flow.
     async applyTrade(symbol: string, t: { price: number; size: number; at: string }, prevClose: number): Promise<Snapshot | null> {
       const key = keys.snapshot(symbol);
-      const snap = await store.get<Snapshot>(key);
+      const snap = await readEntry<Snapshot>(store, key);
       if (!snap) return null;
       // Keep prevClose and extend today's forming daily bar, so YTD/1Y charts end at the live price too.
       const today = snap.todayBar;
@@ -149,7 +165,7 @@ export function createSymbolsService(
         dayLow: Math.min(snap.dayLow, t.price),
         dayVolume: snap.dayVolume + t.size,
       };
-      await store.set(key, next, SNAPSHOT_TTL);
+      await writeEntry(store, key, next, SNAPSHOT_TTL, SNAPSHOT_GRACE, clock);
       return next;
     },
   };

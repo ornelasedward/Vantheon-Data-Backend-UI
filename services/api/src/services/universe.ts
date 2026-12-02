@@ -8,6 +8,8 @@ export type { Resolution };
 
 // The list changes rarely; a failed refresh keeps serving the last-good list (cached()).
 export const ASSETS_TTL = 86_400;
+// Past the TTL the old list is served for up to an hour while one background refresh runs.
+export const ASSETS_GRACE = 3_600;
 const WARN_EVERY_MS = 60_000;
 
 export type UniverseService = ReturnType<typeof createUniverseService>;
@@ -23,12 +25,18 @@ export function createUniverseService(
 ) {
   let loaded: { assets: Asset[]; index: UniverseIndex } | null = null;
   let warnedAt = -Infinity;
+  const onRefreshError = (key: string, err: unknown) =>
+    log?.warn({ key, err: (err as Error).message }, 'background refresh failed, serving previous value');
 
   // The index for the cached list, rebuilt only when the cached array changes.
   async function current(): Promise<UniverseIndex | null> {
     if (!provider) return null;
     try {
-      const { value } = await cached(store, keys.assets('us_equity'), ASSETS_TTL, () => provider.listAssets());
+      const { value } = await cached(store, keys.assets('us_equity'), ASSETS_TTL, () => provider.listAssets(), {
+        graceSeconds: ASSETS_GRACE,
+        now,
+        onRefreshError,
+      });
       if (loaded?.assets !== value) loaded = { assets: value, index: buildIndex(value) };
       return loaded.index;
     } catch (err) {

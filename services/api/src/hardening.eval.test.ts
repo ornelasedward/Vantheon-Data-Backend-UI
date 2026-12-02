@@ -11,7 +11,7 @@ import { fakeAlpaca, json } from './providers/__fixtures__/alpaca/fake';
 import { ALPACA_REQUESTS_PER_MINUTE, createAlpacaProvider } from './providers/alpaca';
 import { createRateBudget } from './providers/budget';
 import { createRouterProvider } from './providers/router';
-import { createSymbolsService } from './services/symbols';
+import { createSymbolsService, SNAPSHOT_GRACE, SNAPSHOT_TTL } from './services/symbols';
 import { buildApp } from './server';
 
 const config = {
@@ -185,7 +185,7 @@ describe('Alpaca budget (200/min, recorded JSON)', () => {
     const { clock, provider, store, now } = rig(2);
     const app = await buildApp({ config, provider, store, now });
     const warm = await app.inject('/api/symbols/NVDA');
-    clock.t += 5_000;
+    clock.t += (SNAPSHOT_TTL + SNAPSHOT_GRACE) * 1000; // past the snapshot's grace window
     const res = await app.inject('/api/symbols/NVDA');
     await app.close();
     const actual = `${warm.statusCode} then ${res.statusCode} stale: ${res.json().stale}`;
