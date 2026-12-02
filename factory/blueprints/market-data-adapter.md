@@ -40,8 +40,12 @@ field names.
 - One adapter per provider behind `MarketData` (for example Polygon/Massive for
   equities, the broker's own data API, a crypto exchange); a router picks by
   asset class. Reuse the repo's existing provider client if there is one.
-- A short cache (a few seconds for quotes, longer for candles) keyed by
-  instrument + interval.
+- A cache behind the interface (a few seconds for quotes, long for closed
+  candles) keyed by instrument + interval, with single-flight and last-good on
+  failure: see `data-endpoint`.
+- Candles: one type, UTC, ascending; history returns closed bars only and the
+  live feed owns the forming bar; page long ranges by time window up to the
+  provider's limit.
 - A fake provider with fixed data for tests and demos, selected by env.
 
 ## States and edge cases

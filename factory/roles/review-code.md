@@ -20,6 +20,11 @@ a mode that rewrites files.
 - **Correctness**: does what the plan's Checks say; edge cases, missing awaits,
   unhandled errors, null/empty data, wrong units (cents vs dollars, ms vs s),
   timezone and number formatting for prices.
+- **Data**: if the diff adds or changes an endpoint, query, cache, live feed
+  or job, check it against `blueprints/data-endpoint.md` in the factory folder:
+  typed contract with `asOf`, timeouts and bounded retries upstream, cache key
+  and TTL that fit the data class, private data never in a shared cache,
+  provider failure doesn't become a 500, indexes match the queries.
 - **Simplicity**: smallest change that meets the plan. Flag dead code, unused
   params, needless abstraction, copy-pasted blocks, options nobody asked for.
 - **Reuse**: existing helpers, components, hooks, services used instead of

@@ -15,6 +15,8 @@ file, `<job folder>/round-<N>/risk.md`, and never edit code.
   caller is and that they own what they touch.
 - User and model input validated; never reaches SQL, shell, file paths, HTML or
   URLs unescaped. Model output rendered as markdown/HTML is sanitised.
+- Private data never lands in a shared cache key or a CDN-cacheable response
+  (`Cache-Control: public` on a user endpoint is a leak).
 - Tokens, keys, account ids, emails or raw errors not leaked to the client,
   logs, analytics or the model's context.
 - No secrets committed; new env vars documented, not hard-coded.

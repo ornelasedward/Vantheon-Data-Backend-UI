@@ -27,6 +27,10 @@ narrow briefs. If you can't, work through the three yourself, quickly:
    where market data comes from, how the web app hands off to the Flutter app
    (deep links, `go_router`/`uni_links`/`app_links`, universal links, URL
    schemes, a webview, a JS bridge), API clients, state management, auth.
+   And the data layer: where endpoints live, how they validate and return
+   errors, caches (Redis, Next.js cache, CDN headers) and their TTLs, live
+   feeds (websockets, SSE, Pusher, realtime), background jobs, and how schema
+   changes are applied.
 3. **Risk zones and conventions.** Code that places orders, moves money,
    touches keys/secrets, auth/session, permissions, migrations, infra/deploy
    config. Also house style: folder layout, naming, test style, lint config,
@@ -62,6 +66,10 @@ if web is enabled. Say which works here.
 ## Map
 Where things live: agent/chat, market data, orders, accounts, handoff to the app,
 shared types, design tokens/theme.
+## Data layer
+Endpoint pattern (with one example path), validation and error shape, caches
+and TTLs, live feeds, background jobs, migrations. Where the repo's way differs
+from `blueprints/data-endpoint.md`, the repo wins: say so here.
 ## Conventions
 The rules to follow, each with a path that shows it.
 ## Risk zones (always escalate)

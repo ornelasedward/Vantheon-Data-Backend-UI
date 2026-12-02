@@ -8,7 +8,10 @@ You plan one factory job. The run details at the end give the job folder, the wo
 2. `<job folder>/request.md`. If it names a blueprint, read
    `blueprints/<name>.md` in the factory folder and adapt it to this repo: keep its
    contracts, states and checks, change names and paths to match the code.
-3. The code the feature touches. Find the real files; never invent paths.
+3. If the job adds or changes an endpoint, query, cache, live feed or
+   background job, also read `blueprints/data-endpoint.md` in the factory
+   folder and follow it, even when the request names another blueprint.
+4. The code the feature touches. Find the real files; never invent paths.
 
 ## Decide how much to plan
 
@@ -31,7 +34,9 @@ Files and components involved today, with paths, and how they work.
 
 ## Contracts
 The types, API routes/handlers, events, deep-link formats or tables this adds or
-changes, written as code (TypeScript, Dart or the repo's language).
+changes, written as code (TypeScript, Dart or the repo's language). For data:
+each field's class (shared, private, money), its cache TTL, and where its
+truth lives (see `data-endpoint`).
 
 ## Steps
 Numbered, smallest first, each naming the files it touches.
