@@ -82,6 +82,8 @@ from `304 Not Modified`.
 **Fix:** `@fastify/compress` (threshold 1 KB) and `@fastify/etag` (or an ETag from the quote's `asOf`).
 **Trade-off:** a little CPU per response; negligible at this size.
 
+**Done (job 014):** `@fastify/compress` (br, gzip; 1 KB threshold) on every JSON response, and a weak body-hash ETag with 304 on the symbol view, bars and default watchlist. Live NVDA 1Y view on the wire: 20,061 B raw, 6,468 B gzip, 6,406 B br; a matching If-None-Match answers 304 with 0 B. Cache-Control unchanged.
+
 ### F5. The provider budget is per process, Alpaca's limit is per account
 Each API process believes it has 200 calls/min. Two processes with the same keys (your stack plus a second
 API, or a future agent that runs its own) can exceed Alpaca's limit together, and only one of them can hold

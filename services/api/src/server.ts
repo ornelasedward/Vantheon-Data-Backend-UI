@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import compress from '@fastify/compress';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
@@ -11,6 +12,7 @@ import { loadConfig, type Config } from './config';
 import { openDatabase, resolveDatabasePath } from './db/client';
 import { checkSchema, migrate } from './db/migrate';
 import { clientErrorHandler, frameworkErrors, registerErrorHandler } from './errors';
+import { etagHook } from './etag';
 import { createAlpacaAssetsProvider, createAlpacaProvider } from './providers/alpaca';
 import { createAlpacaStream, type AlpacaStream } from './providers/alpaca-stream';
 import { fixtureProvider, type AssetsProvider, type MarketProvider } from './providers/fixture';
@@ -128,6 +130,9 @@ export async function buildApp(
 
   await app.register(cors, { origin: config.CORS_ORIGIN, credentials: false });
   registerErrorHandler(app);
+  // Root onSend hooks run in registration order: the ETag hashes the JSON before compress streams it.
+  app.addHook('onSend', etagHook);
+  await app.register(compress, { global: true, threshold: 1024, encodings: ['br', 'gzip'] });
   // Off by default; routes opt in with config.rateLimit (/api/symbols/* and /api/watchlists/*).
   await app.register(rateLimit, { global: false });
   // Browser messages are tiny ({ action, symbol }); anything over 1 KB closes the socket.

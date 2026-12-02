@@ -40,14 +40,14 @@ export const symbolRoutes: FastifyPluginAsync<{
   // its own store in @fastify/rate-limit, so groupId alone would not join the two routes.)
   const onRequest = app.rateLimit(symbolsRateLimit(rateLimitPerMinute, trustProxy));
 
-  app.get('/:symbol', { onRequest }, async (request, reply) => {
+  app.get('/:symbol', { onRequest, config: { etag: true } }, async (request, reply) => {
     const { symbol, range } = parse(request);
     const view = await service.getView(symbol, range);
     reply.header('cache-control', 'public, s-maxage=5, stale-while-revalidate=30');
     return view;
   });
 
-  app.get('/:symbol/bars', { onRequest }, async (request, reply) => {
+  app.get('/:symbol/bars', { onRequest, config: { etag: true } }, async (request, reply) => {
     const { symbol, range } = parse(request);
     const bars = await service.getBars(symbol, range);
     reply.header('cache-control', BARS_CACHE[range]);
