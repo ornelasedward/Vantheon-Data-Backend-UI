@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Range } from '@/lib/candles';
 import { getSymbolView } from '@/lib/symbol-view';
 import { MemoryCacheStore } from '../cache/store';
@@ -10,7 +10,7 @@ import { createRouterProvider } from '../providers/router';
 import { openDatabase } from '../db/client';
 import { migrate } from '../db/migrate';
 import { createDailyBarsService } from './daily-bars';
-import { createSymbolsService, SNAPSHOT_TTL } from './symbols';
+import { createSymbolsService, SNAPSHOT_GRACE, SNAPSHOT_TTL } from './symbols';
 
 const SECOND = 1000;
 const HOUR = 3_600_000;
@@ -66,7 +66,8 @@ describe('symbols service: per-call cache', () => {
     expect(paths).toHaveLength(3);
     clock.t += 6 * SECOND;
     await service.getView('NVDA', '1M');
-    expect(paths.slice(3)).toEqual(['/v2/stocks/snapshots']);
+    // Inside the snapshot's grace window the refresh runs in the background.
+    await vi.waitFor(() => expect(paths.slice(3)).toEqual(['/v2/stocks/snapshots']));
   });
 
   it('reads the 1Y bars once for a 1Y view', async () => {
@@ -196,7 +197,7 @@ describe('symbols service: failures', () => {
     const { provider, paths, state } = recordedAlpaca(clock);
     const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
     expect((await service.getView('NVDA', '1M')).stale).toBe(false);
-    clock.t += 6 * SECOND;
+    clock.t += (SNAPSHOT_TTL + SNAPSHOT_GRACE + 1) * SECOND; // past the snapshot's grace window
     state.failSnapshots = true;
     const view = await service.getView('NVDA', '1M');
     expect(view.stale).toBe(true);
@@ -220,7 +221,7 @@ describe('symbols service: failures', () => {
     const { provider, paths, state } = recordedAlpaca(clock, five);
     const service = createSymbolsService(provider, new MemoryCacheStore(() => clock.t), () => new Date(clock.t));
     await Promise.all(five.map((s) => service.getSnapshot(s)));
-    clock.t += (SNAPSHOT_TTL + 1) * SECOND;
+    clock.t += (SNAPSHOT_TTL + SNAPSHOT_GRACE + 1) * SECOND;
     state.failSnapshots = true;
     const reads = await Promise.all(five.map((s) => service.getSnapshot(s)));
     expect(reads.map((r) => [r.value.quote.symbol, r.stale])).toEqual(five.map((s) => [s, true]));
@@ -325,6 +326,79 @@ describe('symbols service: live write-through', () => {
     expect(calls.snapshot).toBe(2);
     expect((await service.getSnapshot('NVDA')).value).toEqual(fresh);
     expect(fresh?.quote.price).toBe(182.4);
+  });
+});
+
+// Snapshot calls wait on a gate while one is set, so a test can see whether a read waits on the provider.
+function gated(inner: MarketProvider) {
+  const calls = { snapshot: 0 };
+  const state: { gate: Promise<void> | null; open: () => void } = { gate: null, open: () => {} };
+  const close = () => (state.gate = new Promise<void>((r) => (state.open = r)));
+  const provider: MarketProvider = {
+    name: inner.name,
+    getSnapshot: async (symbol) => {
+      calls.snapshot++;
+      if (state.gate) await state.gate;
+      return inner.getSnapshot(symbol);
+    },
+    getBars: (symbol, range) => inner.getBars(symbol, range),
+  };
+  return { calls, provider, close, open: () => state.open() };
+}
+
+// True when the promise settles before the next macrotask.
+async function settled(p: Promise<unknown>) {
+  let done = false;
+  void p.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  await new Promise((r) => setTimeout(r, 0));
+  return done;
+}
+
+describe('symbols service: stale-while-revalidate', () => {
+  it('a closed-market snapshot keeps its held-to-open TTL and has no grace: the first read after the open waits', async () => {
+    const { calls, provider, close, open } = gated(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-05T15:00:00Z'); // Sat
+    await service.getSnapshot('AAPL');
+    c.t = Date.parse('2026-12-07T14:29:59Z'); // Mon 09:29:59 New York
+    await service.getSnapshot('AAPL');
+    expect(calls.snapshot).toBe(1);
+    c.t = Date.parse('2026-12-07T14:30:00Z'); // Mon 09:30
+    close();
+    const read = service.getSnapshot('AAPL');
+    expect(await settled(read)).toBe(false);
+    expect(calls.snapshot).toBe(2);
+    open();
+    expect((await read).stale).toBe(false);
+  });
+
+  it('an open-market snapshot 10 s old is served at once and refreshed by exactly one provider call', async () => {
+    const { calls, provider, close, open } = gated(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T15:00:00Z'); // Tue 10:00 New York, open
+    const { value: before } = await service.getSnapshot('NVDA');
+    c.t += 10 * SECOND;
+    close();
+    const read = service.getSnapshot('NVDA');
+    expect(await settled(read)).toBe(true);
+    expect(await read).toEqual({ value: before, stale: false });
+    expect(calls.snapshot).toBe(2);
+    await service.getSnapshot('NVDA');
+    expect(calls.snapshot).toBe(2);
+    open();
+  });
+
+  it('applyTrade on a snapshot inside grace writes through, and the next read is fresh with no provider call', async () => {
+    const { calls, provider } = counting(fixtureProvider);
+    const { c, service } = setup(provider, '2026-12-01T15:00:00Z');
+    await service.getSnapshot('NVDA');
+    c.t += (SNAPSHOT_TTL + 10) * SECOND;
+    const after = await service.applyTrade('NVDA', { price: 190, size: 1, at: '2026-12-01T15:00:15.000Z' }, 180);
+    expect(after).not.toBeNull();
+    const { value } = await service.getSnapshot('NVDA');
+    expect(value.quote.price).toBe(190);
+    expect(calls.snapshot).toBe(1);
   });
 });
 

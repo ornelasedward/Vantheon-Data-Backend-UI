@@ -9,6 +9,7 @@ import { Conversation } from '@/lib/conversation';
 import { SymbolView } from '@/lib/symbol-view';
 import { Watchlist } from '@/lib/watchlist';
 import { MemoryCacheStore } from './cache/store';
+import { SNAPSHOT_GRACE, SNAPSHOT_TTL } from './services/symbols';
 import { openDatabase } from './db/client';
 import { UpstreamError } from './errors';
 import { fakeAlpaca, json } from './providers/__fixtures__/alpaca/fake';
@@ -381,7 +382,7 @@ describe('symbol cache and provider failures', () => {
     const { c, store, now } = clock();
     const a = await app({ provider, store, now });
     expect((await a.inject('/api/symbols/NVDA')).json().stale).toBe(false);
-    c.t += 5_000;
+    c.t += (SNAPSHOT_TTL + SNAPSHOT_GRACE) * 1000; // past the snapshot's grace window
     provider.fail = new UpstreamError('fixture down');
     const res = await a.inject('/api/symbols/NVDA');
     expect(res.statusCode).toBe(200);
@@ -407,7 +408,7 @@ describe('symbol cache and provider failures', () => {
     const { c, store, now } = clock();
     const a = await app({ provider, store, now });
     expect((await a.inject('/api/symbols/NVDA')).statusCode).toBe(200);
-    c.t += 5_000;
+    c.t += (SNAPSHOT_TTL + SNAPSHOT_GRACE) * 1000; // past the snapshot's grace window
     provider.fail = new UpstreamError('alpaca down', 'alpaca');
     const res = await a.inject('/api/symbols/NVDA');
     expect(res.statusCode).toBe(200);
@@ -519,7 +520,7 @@ describe('alpaca budget exhausted', () => {
     expect(warm.json().stale).toBe(false);
     expect(budget.used()).toBe(2);
 
-    c.t += 5_000;
+    c.t += (SNAPSHOT_TTL + SNAPSHOT_GRACE) * 1000; // past the snapshot's grace window
     const res = await a.inject('/api/symbols/NVDA');
     expect(res.statusCode).toBe(200);
     expect(SymbolView.parse(res.json()).stale).toBe(true);

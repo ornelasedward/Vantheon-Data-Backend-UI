@@ -120,8 +120,9 @@ browser ◀── HubEnvelope ── routes/market-hub ◀─────┘
   closed, the upstream symbol set is empty, so the socket closes (after a 10 s idle grace). The test feed
   (`/v2/test`, FAKEPACA) bypasses the gate.
 - **Write-through.** Each trade updates the cached snapshot (price, change, day high/low/volume, today's
-  bar) with a fresh 5 s TTL, so `GET /api/symbols/:symbol` and the pushes agree. It writes only if a
-  snapshot is already cached; otherwise the next REST read loads one.
+  bar) with a fresh 5 s TTL (plus the 30 s grace window), so `GET /api/symbols/:symbol` and the pushes
+  agree. It writes only if a snapshot is still cached (within TTL + grace); otherwise the next REST read
+  loads one.
 - **Coalescing.** At most one `quote` and one `bar` envelope per symbol per 250 ms (4/s), however fast
   trades arrive.
 - **Forming bar.** Trades build the current 5-minute bucket of the 1D chart; Alpaca's minute bars correct
@@ -135,12 +136,20 @@ browser ◀── HubEnvelope ── routes/market-hub ◀─────┘
 
 ### 3.3 Cache
 
-`cached(store, key, ttl, load)` (`cache/store.ts`):
+`cached(store, key, ttl, load, { graceSeconds, now, onRefreshError })` (`cache/store.ts`):
 
-- **Fresh hit** returns the value.
-- **Miss** starts one load per key; concurrent misses await the same promise (single-flight).
+- **Fresh hit** (inside the TTL) returns the value.
+- **Grace hit** (past the TTL, inside the grace window) returns the old value at once, as a normal answer
+  (`stale: false`; the quote's `asOf` shows its age), and starts one background refresh per key. A failed
+  background refresh keeps the old value and calls `onRefreshError` once (logged at warn).
+- **Miss** (past TTL + grace) starts one load per key; concurrent misses, and a background refresh already
+  running, share the same promise (single-flight).
 - **Failed load** returns the last-good value with `stale: true`, or rethrows if there is none.
-- **TTL** may be a function of the loaded value (the snapshot TTL depends on asset class and market hours).
+- **TTL and grace** may be functions of the loaded value (the snapshot's depend on asset class and market hours).
+
+Each entry is stored as `{ value, freshUntil }` with the store's hard TTL = ttl + grace, so the store stays
+a plain get/set-with-TTL (Redis `SET EX`). Write-through callers (`refreshSnapshot`, `applyTrade`) use
+`readEntry`/`writeEntry` on the same envelope.
 
 Keys are built in one place (`cache/keys.ts`) with a version in the name, so a shape change is a key
 bump, not a flush: `mc:cache1:entity:{type}:{id}:{view}:v{n}`.
@@ -185,6 +194,12 @@ The memory store is an LRU capped at 2000 entries (`CACHE_MAX_ENTRIES`); last-go
 | Conversations, messages | chat history | SQLite | SQLite | never cached; `private, no-store` |
 | Watchlist membership | default list | SQLite | SQLite | never cached; rows use the cached market reads |
 | Secrets | Alpaca keys | `.env.local` | API process memory | never sent to the browser or logged |
+
+**Grace windows** (stale-while-revalidate in `cached()`, seconds past the TTL): snapshot **30** while
+open and for crypto, **0** for a closed-market equity snapshot held until the next open (so the open never
+serves a closed-market quote while refreshing); 1D bars **60**; 1W and the daily ranges in memory **300**;
+asset list **3 600**. Constants: `SNAPSHOT_GRACE`, `BARS_GRACE` (`services/symbols.ts`), `ASSETS_GRACE`
+(`services/universe.ts`).
 
 HTTP `cache-control` for a CDN in front of the API: symbol view `public, s-maxage=5,
 stale-while-revalidate=30`; bars `s-maxage=60` (1D) or `300` (others); chat, conversations and
@@ -348,7 +363,8 @@ machine and a free data plan. Each step below is triggered by a specific limit, 
 **Trigger:** a second API instance, or restarts losing the warm cache.
 
 - **Cache**: implement `CacheStore` with Redis `GET`/`SET EX`. Keys are already namespaced and
-  versioned. `cached()` keeps single-flight per process; across instances add a short lock (`SET NX PX`)
+  versioned; entries are `{ value, freshUntil }` envelopes with `EX` = ttl + grace, so bump `cache1` →
+  `cache2` when the Redis store lands. `cached()` keeps single-flight per process; across instances add a short lock (`SET NX PX`)
   or accept one duplicate load per instance per TTL. Store last-good under a second key with a long TTL
   so it survives restarts.
 - **Fan-out**: Alpaca allows **one** stream per account, so the stream cannot live in every API

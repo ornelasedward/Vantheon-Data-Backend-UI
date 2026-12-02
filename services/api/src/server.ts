@@ -156,6 +156,7 @@ export async function buildApp(
     store,
     now,
     provider.dailyHistory && createDailyBarsService(db, provider.dailyHistory, now),
+    app.log,
   );
   await app.register(symbolRoutes, {
     prefix: '/api/symbols',
