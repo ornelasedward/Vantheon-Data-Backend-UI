@@ -15,3 +15,63 @@ body {
   background: var(--color-surface);
   color: var(--color-ink);
 }
+
+/* Launch intro (components/launch-intro.tsx), 1.2 s: the mark draws 0-0.6 s, moves from screen
+   centre at 4x onto the header mark 0.6-1.1 s, and the black backdrop fades 0.84-1.2 s. */
+.logo-draw {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: logo-draw 0.5s ease-out forwards;
+}
+.logo-draw + .logo-draw {
+  animation-delay: 80ms;
+}
+
+.launch-intro {
+  animation: launch-intro-hide 1.2s linear forwards;
+}
+.launch-intro-backdrop {
+  animation: launch-intro-fade 1.2s linear forwards;
+}
+.launch-intro-mark {
+  /* From the header spot (mark centre 1rem + 10px in, 1.5rem down) to the centre of the screen. */
+  transform: translate(calc(min(50vw, 14rem) - 1rem - 10px), calc(50dvh - 1.5rem)) scale(4);
+  animation: launch-intro-land 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.6s forwards;
+}
+
+html[data-intro='skip'] .launch-intro {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .launch-intro {
+    display: none;
+  }
+}
+
+@keyframes logo-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes launch-intro-land {
+  to {
+    transform: none;
+  }
+}
+@keyframes launch-intro-fade {
+  70% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes launch-intro-hide {
+  0%,
+  99% {
+    visibility: visible;
+  }
+  to {
+    visibility: hidden;
+  }
+}
