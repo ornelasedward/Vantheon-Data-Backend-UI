@@ -2,16 +2,21 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { DatabaseSync } from 'node:sqlite';
 import { MemoryCacheStore, type CacheStore } from './cache/store';
 import { loadConfig, type Config } from './config';
+import { openDatabase, resolveDatabasePath } from './db/client';
+import { checkSchema, migrate } from './db/migrate';
 import { registerErrorHandler } from './errors';
 import { createAlpacaProvider } from './providers/alpaca';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
 import { createRouterProvider } from './providers/router';
 import { createUpstreamCounter } from './providers/upstream-calls';
 import { chatRoutes } from './routes/chat';
+import { conversationRoutes } from './routes/conversations';
 import { symbolRoutes } from './routes/symbols';
 import { createChatService } from './services/chat';
+import { createConversationsService } from './services/conversations';
 import { createSymbolsService } from './services/symbols';
 
 // Live Alpaca (IEX) for stocks when both keys are set, crypto stays on fixtures; otherwise fixtures only.
@@ -30,12 +35,26 @@ function pickProvider(app: FastifyInstance, config: Config, now: () => Date): Ma
 }
 
 export async function buildApp(
-  deps: { provider?: MarketProvider; store?: CacheStore; config?: Config; now?: () => Date } = {},
+  deps: { provider?: MarketProvider; store?: CacheStore; config?: Config; now?: () => Date; db?: DatabaseSync } = {},
 ) {
   const config = deps.config ?? loadConfig();
   const now = deps.now ?? (() => new Date());
   // Vitest sets NODE_ENV=test; keep test output readable.
   const app = Fastify({ logger: { level: process.env.NODE_ENV === 'test' ? 'silent' : 'info' } });
+
+  // Migrations (dev only; deployed environments hand-run them) and the table check run before any
+  // route is registered: a failure rejects buildApp, so the process exits 1.
+  // An injected db belongs to the caller; one opened here is closed with the app.
+  const db = deps.db ?? openDatabase(config.DATABASE_PATH);
+  if (!deps.db) app.addHook('onClose', async () => db.close());
+  try {
+    const { total } = migrate(db);
+    checkSchema(db, ['conversations', 'messages', 'schema_migrations']);
+    app.log.info(`database: ${deps.db ? 'injected' : resolveDatabasePath(config.DATABASE_PATH)} (${total} migrations)`);
+  } catch (err) {
+    await app.close();
+    throw err;
+  }
 
   await app.register(cors, { origin: config.CORS_ORIGIN, credentials: false });
   registerErrorHandler(app);
@@ -50,7 +69,9 @@ export async function buildApp(
     now,
   );
   await app.register(symbolRoutes, { prefix: '/api/symbols', service: symbols });
-  await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols) });
+  const conversations = createConversationsService(db, now);
+  await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols), conversations });
+  await app.register(conversationRoutes, { prefix: '/api/conversations', service: conversations });
 
   return app;
 }
