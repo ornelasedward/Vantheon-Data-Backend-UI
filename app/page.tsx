@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { LogoMark } from '@/components/logo-mark';
 import { QuoteCard } from '@/components/quote-card';
 import { SymbolCard } from '@/components/symbol-card';
 import { apiGet, apiPost } from '@/lib/api/client';
@@ -76,7 +77,10 @@ export default function ChatPage() {
 
   return (
     <main className="mx-auto flex h-dvh max-w-md flex-col">
-      <header className="border-b border-line px-4 py-3 font-semibold">Market Chat</header>
+      <header className="flex items-center gap-2 border-b border-line px-4 py-3 font-semibold">
+        <LogoMark className="size-5 text-accent" />
+        Market Chat
+      </header>
       <ol ref={listRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
         {messages.map((m, i) => (
           <li key={i} className={m.role === 'user' ? 'flex justify-end' : ''}>
