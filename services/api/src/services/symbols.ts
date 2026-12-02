@@ -114,11 +114,13 @@ export function createSymbolsService(
     },
     async getBars(symbol: string, range: Range): Promise<Candle[]> {
       // Bars have no stale flag; last-good bars and SQLite history are served as-is.
+      // Daily ranges fill one year (as getView does) and slice it, so any order of tabs is one fill.
       const history = stored(symbol);
       if (history && isDaily(range)) {
         const snap = await snapshot(symbol);
-        const from = rangeStartDate(range, now());
-        return series((await closed(history, symbol, from)).bars, from, snap.value.todayBar);
+        const at = now();
+        const year = await closed(history, symbol, rangeStartDate('1Y', at));
+        return series(year.bars, rangeStartDate(range, at), snap.value.todayBar);
       }
       const { value } = await bars(symbol, range);
       return value;

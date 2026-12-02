@@ -49,6 +49,10 @@ above the provider changes.
 **Expected:** watchlist refresh 5 → 1 call; cold screen 11 → about 3; "5 cold symbols" 15 → about 3.
 **Trade-off:** up to 5 ms of added latency on a cold miss; one failed batch fails every symbol in it (each
 still falls back to its own last-good value).
+**Done (job 013):** snapshot and 1D bars reads are batched in `providers/alpaca.ts` (5 ms window, chunks of
+100 snapshots / 20 1D bars). Measured 2 Dec 2026, 15:29 ET (open), fresh DB: watchlist after the snapshot
+TTL 5 → **1** call (336 → 162 ms); cold AMD screen 11 → **4**; 5 cold symbols 15 → **7** (1 snapshot batch,
+one 1D bars batch, and the 5 per-symbol 1Y history fills, which stay unbatched).
 
 ### F2. An expired snapshot is refetched on the request path
 Every 5 s an unstreamed symbol's next reader waits for Alpaca (145 ms for one symbol, 336 ms for the
@@ -68,6 +72,8 @@ separate fills of the same symbol; 1Y first makes one.
 **Fix:** always fill from the 1Y start (the view path already does this), then slice. One call per symbol
 per day, whatever the click order.
 **Expected:** up to 4 → 1 call per symbol.
+**Done (job 013):** `getBars` fills from the 1Y start and slices. Measured: AAPL range tabs 1W, 1M, 3M, YTD,
+1Y 5 → **2** calls (the 1W bars and one 1Y fill).
 
 ### F4. No compression, no ETag
 The 1Y view is 19.6 KB raw and 6.3 KB gzipped (3×). Agents and mobile clients that poll would also benefit

@@ -19,6 +19,13 @@ export const ALPACA_REQUESTS_PER_MINUTE = 200;
 // The Trading API has its own limit (200 per minute), so its own budget.
 export const ALPACA_TRADING_REQUESTS_PER_MINUTE = 200;
 const WARN_EVERY_MS = 60_000;
+// Snapshot and 1D bars reads made within this window go out as one multi-symbol request (DATA-AUDIT F1).
+const BATCH_WINDOW_MS = 5;
+// Symbols per /v2/stocks/snapshots request; Alpaca documents no maximum, this keeps the URL short.
+const SNAPSHOT_CHUNK = 100;
+// Symbols per 1D /v2/stocks/bars request: `limit` counts bars across all symbols, and 5 days of IEX
+// 5Min bars is about 390 per symbol, so 20 fit one page.
+const BARS_1D_CHUNK = 20;
 
 // Upstream shapes, parsed at the boundary. Extra fields (n, vw, quote, minute bar) are dropped.
 const Bar = z.object({ t: z.string(), o: z.number(), h: z.number(), l: z.number(), c: z.number(), v: z.number() });
@@ -55,6 +62,8 @@ type ClientOptions = {
   // Outbound budget, taken before every HTTP attempt; a refusal is a BudgetExceededError, never retried.
   budget?: RateBudget;
   log?: { warn(obj: object, msg: string): void };
+  // How long snapshot and 1D bars reads are collected before one request; default BATCH_WINDOW_MS.
+  batchWindowMs?: number;
 };
 
 // One Alpaca host: GET with the APCA headers, a timeout, retries and a budget. `params` go on every request.
@@ -116,6 +125,42 @@ function createClient(
   };
 }
 
+// Collects symbols for `windowMs` after the first one, dedupes them and runs `load` once per chunk; each
+// caller gets its own symbol's value (absent → null). A rejected chunk rejects every caller in it with the
+// same error, and the cache (cached()) then serves each key its own last-good value.
+function createBatcher<V>(
+  load: (symbols: string[]) => Promise<Map<string, V>>,
+  opts: { windowMs: number; chunk: number },
+): (symbol: string) => Promise<V | null> {
+  type Waiter = { resolve: (value: V | null) => void; reject: (err: unknown) => void };
+  let pending: Map<string, Waiter[]> | null = null;
+
+  function flush(batch: Map<string, Waiter[]>) {
+    const symbols = [...batch.keys()];
+    for (let i = 0; i < symbols.length; i += opts.chunk) {
+      const chunk = symbols.slice(i, i + opts.chunk);
+      load(chunk).then(
+        (values) => chunk.forEach((s) => batch.get(s)!.forEach((w) => w.resolve(values.get(s) ?? null))),
+        (err) => chunk.forEach((s) => batch.get(s)!.forEach((w) => w.reject(err))),
+      );
+    }
+  }
+
+  return (symbol) =>
+    new Promise<V | null>((resolve, reject) => {
+      if (!pending) {
+        const batch = (pending = new Map());
+        setTimeout(() => {
+          pending = null;
+          flush(batch);
+        }, opts.windowMs);
+      }
+      const waiters = pending.get(symbol) ?? [];
+      waiters.push({ resolve, reject });
+      pending.set(symbol, waiters);
+    });
+}
+
 function parse<T>(schema: z.ZodType<T>, body: unknown, path: string): T {
   const result = schema.safeParse(body);
   if (!result.success) throw new UpstreamError(`alpaca ${path}: unexpected response shape`, 'alpaca');
@@ -144,11 +189,7 @@ export function createAlpacaProvider(
   // Market data: every request asks for the IEX feed.
   const get = createClient(opts, { baseUrl: BASE_URL, timeoutMs: TIMEOUT_MS, perMinute: ALPACA_REQUESTS_PER_MINUTE, params: { feed: 'iex' } });
 
-  async function getSnapshot(symbol: string): Promise<Snapshot | null> {
-    const path = '/v2/stocks/snapshots';
-    const snap = parse(Snapshots, await get(path, { symbols: symbol }), path)[symbol];
-    if (!snap) return null;
-
+  function toSnapshot(symbol: string, snap: z.infer<typeof RawSnapshot>): Snapshot {
     const price = snap.latestTrade.p;
     const quote: Quote = {
       symbol,
@@ -169,31 +210,56 @@ export function createAlpacaProvider(
     return { quote, dayHigh: daily.h, dayLow: daily.l, dayVolume: daily.v, prevClose: snap.prevDailyBar.c, todayBar };
   }
 
-  // Split-adjusted bars, ascending, following next_page_token up to MAX_PAGES.
-  async function fetchBars(symbol: string, query: Record<string, string>): Promise<Candle[]> {
+  // Split-adjusted bars per symbol, ascending, following next_page_token up to MAX_PAGES. A page holds
+  // bars for any of the symbols, so each symbol's bars are merged across pages.
+  async function fetchBarsMany(symbols: string[], query: Record<string, string>): Promise<Map<string, Candle[]>> {
     const path = '/v2/stocks/bars';
-    const params: Record<string, string> = { symbols: symbol, ...query, adjustment: 'split', sort: 'asc', limit: '10000' };
-    const raw: z.infer<typeof Bar>[] = [];
+    const params: Record<string, string> = { symbols: symbols.join(','), ...query, adjustment: 'split', sort: 'asc', limit: '10000' };
+    const raw = new Map<string, z.infer<typeof Bar>[]>(symbols.map((s) => [s, []]));
     for (let page = 0; page < MAX_PAGES; page++) {
       const body = parse(BarsPage, await get(path, params), path);
-      raw.push(...(body.bars?.[symbol] ?? []));
+      for (const s of symbols) raw.get(s)!.push(...(body.bars?.[s] ?? []));
       if (!body.next_page_token) break;
       params.page_token = body.next_page_token;
     }
-    return raw.map((b) => ({ t: Date.parse(b.t), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }));
+    return new Map([...raw].map(([s, bars]) => [s, bars.map((b) => ({ t: Date.parse(b.t), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }))]));
   }
 
+  const fetchBars = async (symbol: string, query: Record<string, string>) => (await fetchBarsMany([symbol], query)).get(symbol)!;
+
+  const windowMs = opts.batchWindowMs ?? BATCH_WINDOW_MS;
+
+  const snapshotBatch = createBatcher(
+    async (symbols) => {
+      const path = '/v2/stocks/snapshots';
+      const snaps = parse(Snapshots, await get(path, { symbols: symbols.join(',') }), path);
+      return new Map(symbols.filter((s) => snaps[s]).map((s) => [s, toSnapshot(s, snaps[s])]));
+    },
+    { windowMs, chunk: SNAPSHOT_CHUNK },
+  );
+
+  // 1D: the last New York session of each symbol's 5Min bars; no bars → absent (null).
+  const bars1DBatch = createBatcher(
+    async (symbols) => {
+      const start = new Date(now().getTime() - BARS['1D'].days! * DAY_MS).toISOString();
+      const many = await fetchBarsMany(symbols, { timeframe: BARS['1D'].timeframe, start });
+      const result = new Map<string, Candle[]>();
+      for (const [s, bars] of many) {
+        if (bars.length === 0) continue;
+        const last = nyDate(bars.at(-1)!.t);
+        result.set(s, bars.filter((b) => nyDate(b.t) === last));
+      }
+      return result;
+    },
+    { windowMs, chunk: BARS_1D_CHUNK },
+  );
+
   async function getBars(symbol: string, range: Range): Promise<Candle[] | null> {
+    if (range === '1D') return bars1DBatch(symbol);
     const { timeframe, days } = BARS[range];
     const start = days === null ? rangeStartDate('YTD', now()) : new Date(now().getTime() - days * DAY_MS).toISOString();
-    let bars = await fetchBars(symbol, { timeframe, start });
-    if (bars.length === 0) return null;
-    if (range === '1D') {
-      // Keep the last New York session only.
-      const last = nyDate(bars.at(-1)!.t);
-      bars = bars.filter((b) => nyDate(b.t) === last);
-    }
-    return bars;
+    const bars = await fetchBars(symbol, { timeframe, start });
+    return bars.length === 0 ? null : bars;
   }
 
   // Closed sessions only: a bar dated today (New York) is still forming and comes from the snapshot.
@@ -211,5 +277,5 @@ export function createAlpacaProvider(
     },
   };
 
-  return { name: 'alpaca', getSnapshot, getBars, dailyHistory };
+  return { name: 'alpaca', getSnapshot: snapshotBatch, getBars, dailyHistory };
 }

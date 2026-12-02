@@ -31,25 +31,36 @@ function synthDailyBars(start: string, end = '2026-12-01') {
 // AMD answers with NVDA's recorded data under its own symbol, so a non-fixture stock has a card.
 const asSymbol = (body: unknown, symbol: string) => JSON.parse(JSON.stringify(body).replaceAll('"NVDA"', `"${symbol}"`));
 
+// One body for several symbols, as Alpaca answers a comma list: snapshots keyed by symbol, bars merged
+// under `bars` with the shared next_page_token.
+function merge(path: string, bodies: Record<string, unknown>[]) {
+  if (path === '/v2/stocks/snapshots') return Object.assign({}, ...bodies);
+  const pages = bodies as { bars: Record<string, unknown[]>; next_page_token: string | null }[];
+  return { bars: Object.assign({}, ...pages.map((p) => p.bars)), next_page_token: pages[0]?.next_page_token ?? null };
+}
+
 // Fake Alpaca: answers from the recorded JSON by path, timeframe and page token; records every request.
-// `/v2/assets` (Trading API, any host) serves assets.json.
-// `synthDaily`: NVDA 1Day requests get synthDailyBars for their start..end instead of the recorded three bars.
+// `symbols` is a comma list: each known symbol (NVDA, AMD and `opts.symbols`, all on NVDA's data) is in the
+// answer, unknown ones are absent. `/v2/assets` (Trading API, any host) serves assets.json.
+// `synthDaily`: 1Day requests get synthDailyBars for their start..end instead of the recorded three bars.
 // Used by the provider and service tests and by scripts/cache-evals.ts (offline).
-export function fakeAlpaca(opts: { synthDaily?: boolean } = {}) {
+export function fakeAlpaca(opts: { synthDaily?: boolean; symbols?: string[] } = {}) {
+  const known = new Set(['NVDA', 'AMD', ...(opts.symbols ?? [])]);
   const requests: { url: URL; headers: Record<string, string> }[] = [];
+  const nvda = (url: URL): unknown => {
+    if (url.pathname === '/v2/stocks/snapshots') return snapshotsNvda;
+    if (url.searchParams.get('timeframe') === '5Min') return url.searchParams.get('page_token') ? bars5MinPage2 : bars5MinPage1;
+    if (opts.synthDaily && url.searchParams.get('timeframe') === '1Day')
+      return synthDailyBars(url.searchParams.get('start')!, url.searchParams.get('end') ?? undefined);
+    return bars1Day;
+  };
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     requests.push({ url, headers: init?.headers as Record<string, string> });
     if (url.pathname === '/v2/assets') return json(assets);
-    const symbols = url.searchParams.get('symbols');
-    if (symbols !== 'NVDA' && symbols !== 'AMD') return json(url.pathname === '/v2/stocks/snapshots' ? {} : barsEmpty);
-    const as = (body: unknown) => json(asSymbol(body, symbols));
-    if (url.pathname === '/v2/stocks/snapshots') return as(snapshotsNvda);
-    if (url.searchParams.get('timeframe') === '5Min')
-      return as(url.searchParams.get('page_token') ? bars5MinPage2 : bars5MinPage1);
-    if (opts.synthDaily && url.searchParams.get('timeframe') === '1Day')
-      return as(synthDailyBars(url.searchParams.get('start')!, url.searchParams.get('end') ?? undefined));
-    return as(bars1Day);
+    const symbols = (url.searchParams.get('symbols') ?? '').split(',').filter((s) => known.has(s));
+    if (symbols.length === 0) return json(url.pathname === '/v2/stocks/snapshots' ? {} : barsEmpty);
+    return json(merge(url.pathname, symbols.map((s) => asSymbol(nvda(url), s))));
   };
   return { fetch, requests };
 }
