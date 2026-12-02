@@ -87,13 +87,18 @@ it from FACTORY.md and only add what it lacks.
 
 ## 4. Fill in the runner config
 
-Edit three keys in `factory/factory.config.json` (leave the rest):
+Edit four keys in `factory/factory.config.json` (leave the rest):
 
 - `baseBranch`: the branch jobs start from and merge into.
 - `setup`: shell commands, in order, that make a fresh worktree ready to build
   and test (for example `["pnpm install --frozen-lockfile"]`). The runner runs
   them in every new worktree before the planner starts. Keep it to what a
   build and the tests need.
+- `devServer`: the command that serves the app for reviewers, with `{port}`
+  where the port goes (for example `"npm run dev -- --port {port}"`). The
+  runner starts it once per review round and shares it between the UX and UI
+  reviewers, since frameworks like Next.js allow one dev server per folder.
+  Leave it empty when nothing user-visible runs.
 - `copyFiles`: untracked files the app needs that a worktree won't have
   (`.env.local` and the like). They are copied, never committed.
 

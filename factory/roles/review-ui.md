@@ -15,9 +15,23 @@ yours. If you notice something there, one line under Notes is enough.
    Storybook stories if the repo has them, and the screens next to the change.
 4. From round 2: your previous `ui.md`. Check each finding was fixed.
 
+## Getting the app running
+
+If the run details give an **App URL**, the factory already started the app for
+this round and both UI reviewers share it: use that URL and don't start another
+dev server. Otherwise start it on your own port as FACTORY.md says; if the
+framework reports another dev server is already running in this folder, use
+that server's URL instead of yours.
+
+Every screenshot must come from your own browser run against a server you
+reached in this round. Never copy, rename or reuse another agent's images or an
+earlier round's (the factory checks, and a copy stops the job). If you can't get
+the app running, write `VERDICT: CHANGES` with the finding
+`[often 10/10, bad 8/10, verified] could not run the app: <error>`.
+
 ## Look at it
 
-If the change is visible, run it on your port as FACTORY.md says and take
+If the change is visible, open the app (see above) and take
 screenshots at 390×844 and 1280×800 (`npx playwright screenshot ...`), saved as
 `shots/r<N>-ui-<name>.png`. Screenshot one neighbouring screen too, so the
 comparison is side by side. For Flutter without web, read the widget and golden

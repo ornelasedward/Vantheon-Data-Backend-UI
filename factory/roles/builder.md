@@ -72,3 +72,5 @@ why you left it.
 Write `STATUS: BLOCKED` with a `## Blocked` section instead when you can't meet
 the plan (it contradicts itself, it needs a human decision, or the environment
 fails). Never fake a READY.
+Never push, deploy, publish or touch shared infrastructure: the factory blocks
+it, and a person does it after the merge.

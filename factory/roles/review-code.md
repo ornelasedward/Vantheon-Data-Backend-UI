@@ -25,6 +25,10 @@ a mode that rewrites files.
   typed contract with `asOf`, timeouts and bounded retries upstream, cache key
   and TTL that fit the data class, private data never in a shared cache,
   provider failure doesn't become a 500, indexes match the queries.
+- **Your environment, not the change**: if a command fails only because of your
+  sandbox or machine (a port it may not bind, `EPERM`, a missing browser), say so
+  under Notes as `environment:` with the error. That isn't CHANGES; the gate
+  re-runs the checks itself.
 - **Simplicity**: smallest change that meets the plan. Flag dead code, unused
   params, needless abstraction, copy-pasted blocks, options nobody asked for.
 - **Reuse**: existing helpers, components, hooks, services used instead of

@@ -5,6 +5,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, cpSync, openSync, rmSync } from 'node:fs';
 import { join, resolve, dirname, basename } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 process.noDeprecation = true; // shell:true is needed on Windows for .cmd shims; args are quoted by us
@@ -93,6 +94,16 @@ function agentEnv() {
     if (/^CLAUDE/.test(k) || /^MCP_/.test(k) || /^CODEX_(SANDBOX|THREAD)/.test(k)) delete env[k];
     else if (hosted && k === 'ANTHROPIC_BASE_URL') delete env[k]; // the host's proxy; list it in keepEnv to use a real gateway
   }
+  // No agent can push, whatever its CLI: git rewrites every push URL to a scheme that doesn't
+  // exist, for these processes only. This covers Codex agents, which the command guard hook
+  // doesn't reach, and costs nothing for the user's own pushes.
+  const pushBlock = ['https://', 'http://', 'git@', 'ssh://', 'git://'];
+  const n0 = Number(env.GIT_CONFIG_COUNT || 0);
+  pushBlock.forEach((prefix, i) => {
+    env[`GIT_CONFIG_KEY_${n0 + i}`] = 'url.factory-never-pushes://.pushInsteadOf';
+    env[`GIT_CONFIG_VALUE_${n0 + i}`] = prefix;
+  });
+  env.GIT_CONFIG_COUNT = String(n0 + pushBlock.length);
   return env;
 }
 
@@ -122,18 +133,23 @@ function agentArgs(spec, job, cfg) {
     // sandbox (its counterpart to Claude's auto mode). A fixed workspace-write sandbox
     // rejects every shell command on Windows, so it isn't used.
     const a = ['exec', '-C', job.worktree, '--approve-for-me', '--add-dir', dir, '--skip-git-repo-check'];
+    // macOS/Linux: --approve-for-me still runs inside Codex's workspace-write sandbox, which
+    // blocks listen(): no dev server, no next build (Turbopack binds a port), no Playwright.
+    if (!isWin) a.push('-c', 'sandbox_workspace_write.network_access=true');
     if (spec.model) a.push('-m', spec.model);
     return [...a, ...spec.extraArgs, '-'];
   }
   die(`Unknown provider ${spec.provider}. Use "claude" or "codex", or add it to run.mjs.`);
 }
 
+const jobBase = (job) => 4100 + 10 * (Number(job.id.slice(0, 3)) % 500);
+const APP_SLOT = 9; // the shared review server; no role owns this port, so no role cleanup frees it mid-round
+
 function runAgent(cfg, job, role, context, logName) {
   const spec = roleSpec(cfg, role);
   const roleText = read(join(rolesDir, `${role}.md`));
   if (!roleText) die(`Missing role file factory/roles/${role}.md`);
-  const n = Number(job.id.slice(0, 3));
-  const base = 4100 + 10 * (n % 500);
+  const base = jobBase(job);
   const lines = [
     `Job folder: ${fwd(jobDir(job.id))}`,
     `Worktree (your working directory): ${job.worktree}`,
@@ -141,7 +157,7 @@ function runAgent(cfg, job, role, context, logName) {
     `Base branch: ${job.base}`,
     `Factory folder (FACTORY.md, blueprints): ${fwd(factoryDir)}`,
     `Profile: ${job.profile}`,
-    `Ports: ${base}-${base + 9} (builder ${base}, review-ux ${base + 5}, review-ui ${base + 6})`,
+    `Ports: ${base}-${base + 9} (builder ${base}, review-ux ${base + 5}, review-ui ${base + 6}, shared review app ${base + APP_SLOT})`,
     ...context,
   ];
   const prompt = `${roleText.trim()}\n\n---\n\n# This run\n\n${lines.map((l) => `- ${l}`).join('\n')}\n\n` +
@@ -204,6 +220,52 @@ function freePorts(range) {
       for (const p of pids) { try { process.kill(Number(p), 'SIGTERM'); } catch { /* gone */ } }
     }
   } catch { /* nothing listening, or the tool is missing */ }
+}
+
+// One app server per review round, started by the runner and shared by the UX and UI
+// reviewers. Frameworks like Next.js allow one dev server per folder, so two reviewers each
+// starting their own made the second one fail. Needs "devServer" in the config.
+async function startAppServer(cfg, job, n) {
+  if (!cfg.devServer) return null;
+  const port = jobBase(job) + APP_SLOT;
+  freePorts([port, port]);
+  const cmd = cfg.devServer.replace(/{port}/g, String(port));
+  const out = openSync(join(jobDir(job.id), 'logs', `app-r${n}.log`), 'w');
+  const child = spawn(cmd, { cwd: job.worktree, shell: true, detached: !isWin, stdio: ['ignore', out, out], windowsHide: true, env: agentEnv() });
+  const url = `http://localhost:${port}`;
+  for (let t = 0; t < 90; t++) {
+    try { await fetch(url, { signal: AbortSignal.timeout(5000) }); return { child, port, url }; } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  stopAppServer({ child, port });
+  return { failed: `"${cmd}" did not answer on ${url} within 3 minutes (see logs/app-r${n}.log)` };
+}
+
+function stopAppServer(app) {
+  if (!app || !app.child) return;
+  if (isWin) spawn('taskkill', ['/pid', String(app.child.pid), '/T', '/F'], { windowsHide: true }); else killGroup(app.child.pid, 'SIGTERM');
+  freePorts([app.port, app.port]);
+}
+
+// Reviewers must capture their own screenshots. A file this round that is byte-identical to
+// one that existed before it, or to another reviewer's, was copied, not taken.
+function hashShots(dir) {
+  const shots = join(dir, 'shots');
+  if (!existsSync(shots)) return new Map();
+  return new Map(readdirSync(shots).map((f) => [f, createHash('md5').update(readFileSync(join(shots, f))).digest('hex')]));
+}
+function copiedShots(before, after, n) {
+  const old = new Set(before.values());
+  const fresh = [...after].filter(([f]) => !before.has(f) && new RegExp(`^r${n}-(ux|ui)-`).test(f));
+  const seen = new Map();
+  const bad = [];
+  for (const [f, h] of fresh) {
+    const role = f.split('-')[1];
+    if (old.has(h)) bad.push(`${f} is identical to an earlier screenshot`);
+    else if (seen.has(h) && seen.get(h).role !== role) bad.push(`${f} is identical to ${seen.get(h).f}`);
+    if (!seen.has(h)) seen.set(h, { f, role });
+  }
+  return bad;
 }
 
 // ---------- stages ----------
@@ -300,14 +362,25 @@ async function drive(id) {
       const n = job.round;
       mkdirSync(join(dir, `round-${n}`), { recursive: true });
       job.reviews = Object.fromEntries(REVIEWERS.map((r) => [REVIEW_FILE[r], 'pending']));
-      saveJob(job, `round ${n}: ${REVIEWERS.length} reviewers started`);
+      const app = await startAppServer(cfg, job, n);
+      if (app?.failed) saveJob(job, `round ${n}: shared app server failed: ${app.failed}`);
+      const appLine = app?.url ? [`App URL: ${app.url} (started by the factory for this round and shared by both UI reviewers; use it, don't start another dev server)`] : [];
+      const shotsBefore = hashShots(dir);
+      saveJob(job, `round ${n}: ${REVIEWERS.length} reviewers started${app?.url ? ` (app on ${app.url})` : ''}`);
       await Promise.all(REVIEWERS.map(async (role) => {
         const key = REVIEW_FILE[role];
-        await runAgent(cfg, job, role, [`Review round: ${n}`, `Write: ${fwd(join(dir, `round-${n}`, `${key}.md`))}`], `${role}-r${n}`);
+        const extra = role === 'review-ux' || role === 'review-ui' ? appLine : [];
+        await runAgent(cfg, job, role, [`Review round: ${n}`, `Write: ${fwd(join(dir, `round-${n}`, `${key}.md`))}`, ...extra], `${role}-r${n}`);
         const v = firstLine(read(join(dir, `round-${n}`, `${key}.md`))).replace(/^VERDICT:\s*/, '');
         job.reviews[key] = ['PASS', 'CHANGES'].includes(v) ? v : 'missing';
         saveJob(job, `round ${n}: ${key} ${job.reviews[key]}`);
       }));
+      stopAppServer(app);
+      const copied = copiedShots(shotsBefore, hashShots(dir), n);
+      if (copied.length) {
+        writeFileSync(join(dir, `round-${n}`, 'integrity.md'), `# Copied screenshots\n\n${copied.map((c) => `- ${c}`).join('\n')}\n`);
+        return needsHuman(job, `round ${n}: a reviewer presented copied screenshots as its own (see round-${n}/integrity.md)`);
+      }
       const vals = Object.values(job.reviews);
       const summary = Object.entries(job.reviews).map(([k, v]) => `${k} ${v}`).join(', ');
       if (vals.includes('missing')) return needsHuman(job, `a reviewer wrote no verdict (round ${n}: ${summary})`);
