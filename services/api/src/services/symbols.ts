@@ -31,7 +31,7 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
     } catch (err) {
       if (err instanceof UpstreamError) {
         const name = err.provider ?? provider.name;
-        throw new ApiError(502, `${name.toUpperCase()}_UPSTREAM`, `${name} provider failed`);
+        throw new ApiError(502, `${name.toUpperCase()}_UPSTREAM`, `${name} provider failed`, {}, 'upstream');
       }
       throw err;
     }

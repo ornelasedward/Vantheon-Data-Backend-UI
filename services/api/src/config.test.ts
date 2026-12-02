@@ -26,6 +26,13 @@ describe('loadConfig', () => {
     const custom = loadConfig(env({ RATE_LIMIT_SYMBOLS_PER_MINUTE: '30', CACHE_MAX_ENTRIES: '50', LAST_GOOD_MAX_ENTRIES: '60' }));
     expect([custom.RATE_LIMIT_SYMBOLS_PER_MINUTE, custom.CACHE_MAX_ENTRIES, custom.LAST_GOOD_MAX_ENTRIES]).toEqual([30, 50, 60]);
   });
+  it('defaults TRUST_PROXY to false, treats empty as false, and parses true/false', () => {
+    expect(loadConfig(env()).TRUST_PROXY).toBe(false);
+    expect(loadConfig(env({ TRUST_PROXY: '' })).TRUST_PROXY).toBe(false);
+    expect(loadConfig(env({ TRUST_PROXY: 'true' })).TRUST_PROXY).toBe(true);
+    expect(loadConfig(env({ TRUST_PROXY: 'false' })).TRUST_PROXY).toBe(false);
+    expect(() => loadConfig(env({ TRUST_PROXY: 'maybe' }))).toThrow();
+  });
   for (const name of ['RATE_LIMIT_SYMBOLS_PER_MINUTE', 'CACHE_MAX_ENTRIES', 'LAST_GOOD_MAX_ENTRIES']) {
     it(`fails fast on ${name}=0 or abc`, () => {
       expect(() => loadConfig(env({ [name]: '0' }))).toThrow();

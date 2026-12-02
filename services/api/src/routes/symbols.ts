@@ -28,13 +28,14 @@ function parse(request: FastifyRequest) {
   return { symbol: params.data.symbol, range: query.data.range };
 }
 
-export const symbolRoutes: FastifyPluginAsync<{ service: SymbolsService; rateLimitPerMinute: number }> = async (
-  app,
-  { service, rateLimitPerMinute },
-) => {
+export const symbolRoutes: FastifyPluginAsync<{
+  service: SymbolsService;
+  rateLimitPerMinute: number;
+  trustProxy: boolean;
+}> = async (app, { service, rateLimitPerMinute, trustProxy }) => {
   // One limiter for both routes, so they share one bucket per IP. (A per-route config.rateLimit gets
   // its own store in @fastify/rate-limit, so groupId alone would not join the two routes.)
-  const onRequest = app.rateLimit(symbolsRateLimit(rateLimitPerMinute));
+  const onRequest = app.rateLimit(symbolsRateLimit(rateLimitPerMinute, trustProxy));
 
   app.get('/:symbol', { onRequest }, async (request, reply) => {
     const { symbol, range } = parse(request);

@@ -27,12 +27,32 @@ async function attempt<T>(path: string, init: RequestInit, signal?: AbortSignal)
   };
 }
 
-// Retries only network errors and 5xx.
+// Full jitter: a random wait in [0, min(2 s, 250 ms · 2^attempt)), so clients retrying together spread out.
+export function backoffMs(attempt: number, random = Math.random): number {
+  return random() * Math.min(2000, 250 * 2 ** attempt);
+}
+
+// Resolves after `ms`, or early when the signal aborts.
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+// Retries only network errors and 5xx, with jittered backoff between attempts.
 async function request<T>(path: string, init: RequestInit, retries = 0, signal?: AbortSignal): Promise<ApiResult<T>> {
   for (let i = 0; ; i++) {
     const result = await attempt<T>(path, init, signal);
     const retryable = result.status === 0 || result.status >= 500;
     if (!retryable || i >= retries || signal?.aborted) return result;
+    await sleep(backoffMs(i), signal);
+    if (signal?.aborted) return result;
   }
 }
 
