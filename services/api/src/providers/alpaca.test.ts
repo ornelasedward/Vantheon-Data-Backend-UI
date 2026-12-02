@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UpstreamError } from '../errors';
-import { createAlpacaProvider } from './alpaca';
+import { createAlpacaAssetsProvider, createAlpacaProvider } from './alpaca';
 import { BudgetExceededError, createRateBudget } from './budget';
 import bars1Day from './__fixtures__/alpaca/bars-1day.json';
 import { fakeAlpaca, json } from './__fixtures__/alpaca/fake';
@@ -175,5 +175,22 @@ describe('alpaca provider: budget', () => {
     await p.getSnapshot('NVDA');
     await p.getSnapshot('NVDA').catch(() => {});
     expect(warnings).toHaveLength(2);
+  });
+});
+
+describe('alpaca assets provider', () => {
+  const assets = (fetch: typeof globalThis.fetch) =>
+    createAlpacaAssetsProvider({ keyId: 'k', secretKey: 's', baseUrl: 'https://paper-api.alpaca.markets', fetch });
+
+  it('keeps tradable, non-OTC rows as symbol and name', async () => {
+    const list = await assets(fakeAlpaca().fetch).listAssets();
+    expect(list).toHaveLength(18);
+    expect(list).toContainEqual({ symbol: 'COST', name: 'Costco Wholesale Corporation Common Stock' });
+    expect(list.map((a) => a.symbol)).not.toContain('OTCX');
+    expect(list.map((a) => a.symbol)).not.toContain('HALT');
+  });
+  it('throws UpstreamError on a wrong shape or a 401', async () => {
+    await expect(assets(async () => json({ assets: [] })).listAssets()).rejects.toBeInstanceOf(UpstreamError);
+    await expect(assets(async () => json({ message: 'forbidden' }, 401)).listAssets()).rejects.toThrow('HTTP 401');
   });
 });

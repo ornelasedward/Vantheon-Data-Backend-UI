@@ -9,6 +9,8 @@ export const Config = z.object({
   // Alpaca market data keys; without both the API serves fixtures.
   ALPACA_API_KEY_ID: z.string().optional(),
   ALPACA_API_SECRET_KEY: z.string().optional(),
+  // Alpaca Trading API host, read only for the tradable US equity list (GET /v2/assets) with the same keys.
+  ALPACA_TRADING_URL: z.url().default('https://paper-api.alpaca.markets'),
   // Alpaca market-data stream (one socket per process). The test feed (path /v2/test, symbol FAKEPACA)
   // runs at any hour: the market-hours gate is off for it and its source is alpaca-test.
   ALPACA_STREAM_URL: z.url().default('wss://stream.data.alpaca.markets/v2/iex'),

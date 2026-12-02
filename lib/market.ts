@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fixtureIndex, resolveIn } from './resolve';
 
 export const AssetClass = z.enum(['equity', 'crypto']);
 export type AssetClass = z.infer<typeof AssetClass>;
@@ -18,7 +19,7 @@ export const Quote = z.object({
 export type Quote = z.infer<typeof Quote>;
 
 // Fixed data so the app runs with no keys. A real provider replaces this module's internals.
-const FIXTURES: Record<string, Omit<Quote, 'asOf' | 'source' | 'delayed'>> = {
+export const FIXTURES: Record<string, Omit<Quote, 'asOf' | 'source' | 'delayed'>> = {
   AAPL: { symbol: 'AAPL', name: 'Apple Inc.', assetClass: 'equity', price: 241.12, changePct24h: 0.84 },
   NVDA: { symbol: 'NVDA', name: 'NVIDIA Corp.', assetClass: 'equity', price: 182.4, changePct24h: -1.92 },
   TSLA: { symbol: 'TSLA', name: 'Tesla Inc.', assetClass: 'equity', price: 402.77, changePct24h: 3.15 },
@@ -26,13 +27,12 @@ const FIXTURES: Record<string, Omit<Quote, 'asOf' | 'source' | 'delayed'>> = {
   ETH: { symbol: 'ETH', name: 'Ethereum', assetClass: 'crypto', price: 3188.02, changePct24h: 1.27 },
 };
 
-const ALIASES: Record<string, string> = { apple: 'AAPL', nvidia: 'NVDA', tesla: 'TSLA', bitcoin: 'BTC', ethereum: 'ETH' };
+export const ALIASES: Record<string, string> = { apple: 'AAPL', nvidia: 'NVDA', tesla: 'TSLA', bitcoin: 'BTC', ethereum: 'ETH' };
 
+// The fixture symbols only (no asset list); the rules live in lib/resolve.ts.
 export function resolveSymbol(text: string): string | null {
-  const lower = text.toLowerCase();
-  for (const [alias, symbol] of Object.entries(ALIASES)) if (lower.includes(alias)) return symbol;
-  for (const symbol of Object.keys(FIXTURES)) if (new RegExp(`\\b${symbol}\\b`, 'i').test(text)) return symbol;
-  return null;
+  const found = resolveIn(fixtureIndex(), text);
+  return found?.kind === 'symbol' ? found.symbol : null;
 }
 
 export function getQuote(symbol: string, now: Date = new Date()): Quote | null {

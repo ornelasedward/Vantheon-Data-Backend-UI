@@ -48,6 +48,7 @@ describe('loadConfig', () => {
       TRUST_PROXY: 'off',
       CACHE_MAX_ENTRIES: 2000,
       LAST_GOOD_MAX_ENTRIES: 2000,
+      ALPACA_TRADING_URL: 'https://paper-api.alpaca.markets',
       ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex',
       ALPACA_STREAM_MAX_SYMBOLS: 30,
     });
