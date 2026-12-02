@@ -1,13 +1,28 @@
+import { LruMap } from './lru';
+
+export const CACHE_MAX_ENTRIES = 2000;
+export const LAST_GOOD_MAX_ENTRIES = 2000;
+
 export interface CacheStore {
   get<T>(key: string): Promise<T | undefined>;
   set<T>(key: string, value: T, ttlSeconds: number): Promise<void>;
+  // Size cap for the last-good map `cached()` keeps for this store.
+  readonly lastGoodMaxEntries?: number;
 }
 
 // In-memory store; Redis replaces it later behind the same interface.
+// Capped at maxEntries, least recently used evicted first (TTL is not considered).
 export class MemoryCacheStore implements CacheStore {
-  private entries = new Map<string, { value: unknown; expiresAt: number }>();
+  private entries: LruMap<string, { value: unknown; expiresAt: number }>;
+  readonly lastGoodMaxEntries: number;
 
-  constructor(private now: () => number = Date.now) {}
+  constructor(
+    private now: () => number = Date.now,
+    opts: { maxEntries?: number; lastGoodMaxEntries?: number } = {},
+  ) {
+    this.entries = new LruMap(opts.maxEntries ?? CACHE_MAX_ENTRIES);
+    this.lastGoodMaxEntries = opts.lastGoodMaxEntries ?? LAST_GOOD_MAX_ENTRIES;
+  }
 
   async get<T>(key: string): Promise<T | undefined> {
     const entry = this.entries.get(key);
@@ -24,12 +39,13 @@ export class MemoryCacheStore implements CacheStore {
   }
 }
 
-// Per-store in-process state: in-flight loads (single-flight) and last-good values (lost on restart).
-const state = new WeakMap<CacheStore, { inflight: Map<string, Promise<unknown>>; lastGood: Map<string, unknown> }>();
+// Per-store in-process state: in-flight loads (single-flight) and last-good values (lost on restart,
+// capped at the store's lastGoodMaxEntries, least recently used evicted first).
+const state = new WeakMap<CacheStore, { inflight: Map<string, Promise<unknown>>; lastGood: LruMap<string, unknown> }>();
 
 function stateFor(store: CacheStore) {
   let s = state.get(store);
-  if (!s) state.set(store, (s = { inflight: new Map(), lastGood: new Map() }));
+  if (!s) state.set(store, (s = { inflight: new Map(), lastGood: new LruMap(store.lastGoodMaxEntries ?? LAST_GOOD_MAX_ENTRIES) }));
   return s;
 }
 
@@ -42,10 +58,14 @@ export async function cached<T>(
   ttlSeconds: number | ((value: T) => number),
   load: () => Promise<T>,
 ): Promise<{ value: T; stale: boolean }> {
-  const hit = await store.get<T>(key);
-  if (hit !== undefined) return { value: hit, stale: false };
-
   const { inflight, lastGood } = stateFor(store);
+  const hit = await store.get<T>(key);
+  if (hit !== undefined) {
+    // A fresh hit counts as a use, so a hot key keeps its last-good value.
+    lastGood.get(key);
+    return { value: hit, stale: false };
+  }
+
   let pending = inflight.get(key) as Promise<T> | undefined;
   if (!pending) {
     pending = (async () => {

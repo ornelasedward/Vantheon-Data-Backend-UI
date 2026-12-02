@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { DatabaseSync } from 'node:sqlite';
 import { MemoryCacheStore, type CacheStore } from './cache/store';
@@ -30,7 +31,7 @@ function pickProvider(app: FastifyInstance, config: Config, now: () => Date): Ma
   app.log.info('market data: alpaca-iex');
   const counter = createUpstreamCounter(app.log);
   return createRouterProvider(
-    createAlpacaProvider({ keyId, secretKey, now, onCall: (path) => counter.record('alpaca', path) }),
+    createAlpacaProvider({ keyId, secretKey, now, log: app.log, onCall: (path) => counter.record('alpaca', path) }),
   );
 }
 
@@ -58,6 +59,8 @@ export async function buildApp(
 
   await app.register(cors, { origin: config.CORS_ORIGIN, credentials: false });
   registerErrorHandler(app);
+  // Off by default; routes opt in with config.rateLimit (only /api/symbols/* today).
+  await app.register(rateLimit, { global: false });
 
   app.get('/health', async (_request, reply) => {
     reply.header('cache-control', 'no-store');
@@ -65,10 +68,15 @@ export async function buildApp(
   });
   const symbols = createSymbolsService(
     deps.provider ?? pickProvider(app, config, now),
-    deps.store ?? new MemoryCacheStore(),
+    deps.store ??
+      new MemoryCacheStore(Date.now, { maxEntries: config.CACHE_MAX_ENTRIES, lastGoodMaxEntries: config.LAST_GOOD_MAX_ENTRIES }),
     now,
   );
-  await app.register(symbolRoutes, { prefix: '/api/symbols', service: symbols });
+  await app.register(symbolRoutes, {
+    prefix: '/api/symbols',
+    service: symbols,
+    rateLimitPerMinute: config.RATE_LIMIT_SYMBOLS_PER_MINUTE,
+  });
   const conversations = createConversationsService(db, now);
   await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols), conversations });
   await app.register(conversationRoutes, { prefix: '/api/conversations', service: conversations });

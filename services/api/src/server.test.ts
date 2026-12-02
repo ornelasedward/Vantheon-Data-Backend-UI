@@ -4,10 +4,21 @@ import { Conversation } from '@/lib/conversation';
 import { SymbolView } from '@/lib/symbol-view';
 import { MemoryCacheStore } from './cache/store';
 import { UpstreamError } from './errors';
+import { fakeAlpaca } from './providers/__fixtures__/alpaca/fake';
+import { createAlpacaProvider } from './providers/alpaca';
+import { createRateBudget } from './providers/budget';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
+import { createRouterProvider } from './providers/router';
 import { buildApp } from './server';
 
-const config = { API_PORT: 0, CORS_ORIGIN: 'http://localhost:3000', DATABASE_PATH: ':memory:' };
+const config = {
+  API_PORT: 0,
+  CORS_ORIGIN: 'http://localhost:3000',
+  DATABASE_PATH: ':memory:',
+  RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
+  CACHE_MAX_ENTRIES: 2000,
+  LAST_GOOD_MAX_ENTRIES: 2000,
+};
 
 // Fixture provider with per-method call counting and a switchable failure.
 function fakeProvider(name = 'fixture') {
@@ -272,5 +283,65 @@ describe('symbol cache and provider failures', () => {
     expectErrorBody(body, 'INTERNAL');
     expect(typeof body.traceId).toBe('string');
     expect(JSON.stringify(body)).not.toContain('boom');
+  });
+});
+
+describe('rate limit on /api/symbols/*', () => {
+  const get = (a: Awaited<ReturnType<typeof app>>, url: string, remoteAddress = '1.1.1.1') => a.inject({ url, remoteAddress });
+
+  it('shares one bucket per IP across both routes and answers 429 RATE_LIMITED with Retry-After', async () => {
+    const a = await app({ config: { ...config, RATE_LIMIT_SYMBOLS_PER_MINUTE: 3 } });
+    for (const url of ['/api/symbols/NVDA', '/api/symbols/NVDA/bars', '/api/symbols/NVDA']) {
+      expect((await get(a, url)).statusCode).toBe(200);
+    }
+    const res = await get(a, '/api/symbols/NVDA/bars');
+    expect(res.statusCode).toBe(429);
+    const body = res.json();
+    expect(Object.keys(body).sort()).toEqual(['code', 'message', 'retryAfterSeconds']);
+    expect(body.code).toBe('RATE_LIMITED');
+    expect(typeof body.message).toBe('string');
+    expect(Number.isInteger(body.retryAfterSeconds)).toBe(true);
+    expect(body.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    expect(body.retryAfterSeconds).toBeLessThanOrEqual(60);
+    expect(res.headers['retry-after']).toBe(String(body.retryAfterSeconds));
+
+    expect((await get(a, '/api/symbols/NVDA', '2.2.2.2')).statusCode).toBe(200);
+    expect((await get(a, '/health')).statusCode).not.toBe(429);
+    const chat = await a.inject({
+      method: 'POST', url: '/api/chat', remoteAddress: '1.1.1.1',
+      headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' },
+    });
+    expect(chat.statusCode).not.toBe(429);
+  });
+  it('allows 120 per minute by default and rejects the 121st', async () => {
+    const a = await app();
+    for (let i = 0; i < 120; i++) expect((await get(a, '/api/symbols/NVDA')).statusCode).toBe(200);
+    expect((await get(a, '/api/symbols/NVDA')).statusCode).toBe(429);
+  });
+});
+
+describe('alpaca budget exhausted', () => {
+  it('serves the last-good view as stale, and 502 ALPACA_UPSTREAM for a symbol with no last-good', async () => {
+    const { c, store, now } = clock();
+    const fake = fakeAlpaca();
+    // A cold NVDA view costs 3 calls: snapshot, 1M bars, 1Y bars.
+    const budget = createRateBudget({ perMinute: 3, now: () => c.t });
+    const provider = createRouterProvider(createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch: fake.fetch, now, budget }));
+    const a = await app({ provider, store, now });
+    const warm = await a.inject('/api/symbols/NVDA');
+    expect(warm.statusCode).toBe(200);
+    expect(warm.json().stale).toBe(false);
+    expect(budget.used()).toBe(3);
+
+    c.t += 5_000;
+    const res = await a.inject('/api/symbols/NVDA');
+    expect(res.statusCode).toBe(200);
+    expect(SymbolView.parse(res.json()).stale).toBe(true);
+    expect(fake.requests).toHaveLength(3);
+
+    const cold = await a.inject('/api/symbols/AAPL');
+    expect(cold.statusCode).toBe(502);
+    expectErrorBody(cold.json(), 'ALPACA_UPSTREAM');
+    expect(fake.requests).toHaveLength(3);
   });
 });

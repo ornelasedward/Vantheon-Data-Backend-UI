@@ -1,0 +1,20 @@
+import type { RateLimitOptions } from '@fastify/rate-limit';
+import { ApiError } from './errors';
+
+// The one named inbound policy for /api/symbols/*: fixed 1-minute window per client IP, no queue.
+// request.ip with trustProxy off: behind a proxy every client shares one IP (see plan ADR candidates).
+export const SYMBOLS_POLICY = 'symbols-per-ip';
+
+export function symbolsRateLimit(perMinute: number): RateLimitOptions {
+  return {
+    max: perMinute,
+    timeWindow: 60_000,
+    // Named in the key (not groupId: the plugin only reads that from a route's config.rateLimit).
+    keyGenerator: (request) => `${SYMBOLS_POLICY}:${request.ip}`,
+    // The plugin sets Retry-After from the same ttl; the error handler sends the body.
+    errorResponseBuilder: (_request, context) =>
+      new ApiError(429, 'RATE_LIMITED', `Too many requests; limit is ${perMinute} per minute`, {
+        retryAfterSeconds: Math.ceil(context.ttl / 1000),
+      }),
+  };
+}
