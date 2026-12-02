@@ -57,7 +57,7 @@ export function PriceChart({ symbol, range: initialRange, bars: initialBars }: {
       {failed && (
         <div className="mt-1 flex items-center gap-2 text-xs text-down">
           Couldn&apos;t load {failed} chart
-          <button onClick={() => load(failed)} className="rounded-full border border-line px-2 py-0.5 text-ink">
+          <button onClick={() => load(failed)} className="rounded-full border border-line px-3 py-2 text-ink">
             Retry
           </button>
         </div>
@@ -70,7 +70,7 @@ export function PriceChart({ symbol, range: initialRange, bars: initialBars }: {
             aria-selected={r === selected}
             aria-busy={r === pending}
             onClick={() => r !== selected && load(r)}
-            className={`flex-1 rounded-full px-2 py-1 text-xs font-medium ${r === selected ? 'bg-line text-ink' : 'text-muted'} ${r === pending ? 'animate-pulse' : ''}`}
+            className={`flex-1 rounded-full px-2 py-3 text-xs font-medium ${r === selected ? 'bg-line text-ink' : 'text-muted'} ${r === pending ? 'animate-pulse' : ''}`}
           >
             {r}
           </button>
