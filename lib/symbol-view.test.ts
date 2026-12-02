@@ -15,6 +15,13 @@ describe('getSymbolView', () => {
     expect(view.stale).toBe(false);
   });
 
+  it('sets prevClose so the price over it is the 24h change', () => {
+    for (const symbol of ['AAPL', 'NVDA', 'TSLA', 'BTC', 'ETH']) {
+      const { quote, prevClose } = getSymbolView(symbol, '1D', now)!;
+      expect((quote.price / prevClose! - 1) * 100).toBeCloseTo(quote.changePct24h, 9);
+    }
+  });
+
   it('returns null for an unknown symbol', () => {
     expect(getSymbolView('ZZZZ', '1M', now)).toBeNull();
   });
