@@ -303,7 +303,7 @@ const draw=()=>{
   const wx=L.l+(L.r-L.l)*0.78;
   o.push(pth([[wx,L.b],[wx,C.cy],[C.l-2,C.cy]],'write-through',[wx+8,(L.b+C.cy)/2+4]));
   const mx=(Sv.r+Q.l)/2;
-  o.push(pth([[Sv.r,Sv.cy],[mx,Sv.cy],[mx,Q.cy],[Q.l-2,Q.cy]],'read · save',[mx+6,Sv.cy-8]));
+  o.push(pth([[Sv.r,Sv.cy],[mx,Sv.cy],[mx,Q.cy],[Q.l-2,Q.cy]],'',0));
   o.push(pth([[K.r,K.cy],[Q.cx,K.cy],[Q.cx,Q.b+2]],'missing days, only when asked',[K.r+10,K.cy-8],1));
   g.innerHTML=o.join('');
 };
