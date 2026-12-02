@@ -1,7 +1,7 @@
 // Evals of stored daily history: closed bars in SQLite, gap fills, today's bar, 3M/YTD, prevClose.
 // Fake clock, Alpaca on synthetic NVDA weekday bars (holidays 2026-01-01 and 2026-11-26), no keys.
 // Each case records (expected, actual) and asserts them. Writes the table when EVALS_OUT is set:
-//   EVALS_OUT=factory/jobs/009-historical-data-done-properly/evals.md npx vitest run services/api/src/history.eval.test.ts
+//   EVALS_OUT=history-evals.md npx vitest run services/api/src/history.eval.test.ts
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

@@ -1,5 +1,5 @@
 // Live, read-only evals of chat symbol resolution against Alpaca's asset list. Needs the keys in .env.local.
-// Usage: npx tsx scripts/universe-evals.ts [out.md]  (default factory/jobs/012-chat-understands-any-us/evals.md)
+// Usage: npx tsx scripts/universe-evals.ts [out.md]  (default universe-evals.md)
 import { writeFileSync } from 'node:fs';
 import { keys } from '@/services/api/src/cache/keys';
 import { MemoryCacheStore } from '@/services/api/src/cache/store';
@@ -11,7 +11,7 @@ import { createChatService } from '@/services/api/src/services/chat';
 import { createSymbolsService } from '@/services/api/src/services/symbols';
 import { createUniverseService, type Resolution } from '@/services/api/src/services/universe';
 
-const out = process.argv[2] ?? 'factory/jobs/012-chat-understands-any-us/evals.md';
+const out = process.argv[2] ?? 'universe-evals.md';
 const config = loadConfig();
 const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = config;
 if (!keyId || !secretKey) throw new Error('ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY must be set (.env.local)');

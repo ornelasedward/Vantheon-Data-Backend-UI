@@ -1,7 +1,7 @@
 // Evals of the /api/symbols rate-limit key behind realistic proxies. Each case sends a request through
 // Fastify (inject, so headers and request.ip are parsed as in production) to a route that returns the
 // symbols policy's key, and records (expected, actual). Writes the table when EVALS_OUT is set:
-//   EVALS_OUT=factory/jobs/007-error-handling-the-traderx/evals.md npx vitest run services/api/src/client-ip.eval.test.ts
+//   EVALS_OUT=client-ip-evals.md npx vitest run services/api/src/client-ip.eval.test.ts
 import { writeFileSync } from 'node:fs';
 import Fastify from 'fastify';
 import { afterAll, describe, expect, it } from 'vitest';

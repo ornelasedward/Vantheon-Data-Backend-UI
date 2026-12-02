@@ -1,5 +1,5 @@
 // Offline evals of the per-call cache in the symbols service: fixtures and recorded Alpaca JSON, no keys.
-// Usage: npx tsx scripts/cache-evals.ts [out.md]  (default factory/jobs/004-cache-alpaca-per-upstream/evals.md)
+// Usage: npx tsx scripts/cache-evals.ts [out.md]  (default cache-evals.md)
 import { isDeepStrictEqual } from 'node:util';
 import { writeFileSync } from 'node:fs';
 import { Range } from '@/lib/candles';
@@ -12,7 +12,7 @@ import { createFixtureProvider, type MarketProvider } from '@/services/api/src/p
 import { createRouterProvider } from '@/services/api/src/providers/router';
 import { createSymbolsService } from '@/services/api/src/services/symbols';
 
-const out = process.argv[2] ?? 'factory/jobs/004-cache-alpaca-per-upstream/evals.md';
+const out = process.argv[2] ?? 'cache-evals.md';
 
 // Router (crypto -> fixture, stocks -> Alpaca on recorded JSON) behind one clock, counting provider
 // calls per method and Alpaca HTTP requests. A switch makes the snapshot endpoint answer 401.

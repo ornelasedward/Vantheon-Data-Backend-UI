@@ -1,6 +1,6 @@
 // Offline evals of the live layer: the real Alpaca stream client and live service against the fake Alpaca
 // stream server, fixture/recorded REST, and a virtual clock. No keys, no network.
-// Usage: npx tsx scripts/live-evals.ts [out.md]  (default factory/jobs/008-live-prices-on-the/evals.md)
+// Usage: npx tsx scripts/live-evals.ts [out.md]  (default live-evals.md)
 import { writeFileSync } from 'node:fs';
 import type { HubEnvelope } from '@/lib/live/envelope';
 import { MemoryCacheStore } from '@/services/api/src/cache/store';
@@ -13,7 +13,7 @@ import { createRouterProvider } from '@/services/api/src/providers/router';
 import { createLiveService } from '@/services/api/src/services/live';
 import { createSymbolsService } from '@/services/api/src/services/symbols';
 
-const out = process.argv[2] ?? 'factory/jobs/008-live-prices-on-the/evals.md';
+const out = process.argv[2] ?? 'live-evals.md';
 
 // Virtual clock: replaces the global timer functions (used by the stream and the live service) so minutes
 // pass instantly. Sockets keep running on real I/O; `advance` lets them settle between timers.

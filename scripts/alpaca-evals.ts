@@ -1,5 +1,5 @@
 // Live, read-only evals of the Alpaca provider. Needs the keys in .env.local.
-// Usage: npx tsx scripts/alpaca-evals.ts [out.md]  (default factory/jobs/003-switch-the-symbol-chart/evals.md)
+// Usage: npx tsx scripts/alpaca-evals.ts [out.md]  (default alpaca-evals.md)
 import { writeFileSync } from 'node:fs';
 import type { Candle, Range } from '@/lib/candles';
 import type { SymbolView } from '@/lib/symbol-view';
@@ -10,7 +10,7 @@ import { createAlpacaProvider } from '@/services/api/src/providers/alpaca';
 import { createRouterProvider } from '@/services/api/src/providers/router';
 import { createSymbolsService } from '@/services/api/src/services/symbols';
 
-const out = process.argv[2] ?? 'factory/jobs/003-switch-the-symbol-chart/evals.md';
+const out = process.argv[2] ?? 'alpaca-evals.md';
 const { ALPACA_API_KEY_ID: keyId, ALPACA_API_SECRET_KEY: secretKey } = loadConfig();
 if (!keyId || !secretKey) throw new Error('ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY must be set (.env.local)');
 

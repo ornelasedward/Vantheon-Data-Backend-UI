@@ -1,6 +1,6 @@
 // Offline evals of saved chat history: realistic messages posted through the API on an in-memory
 // SQLite database, then reloaded and compared. Fixtures only, no keys, no network.
-// Usage: npx tsx scripts/conversation-evals.ts [out.md]  (default factory/jobs/005-sqlite-database-in-services/evals.md)
+// Usage: npx tsx scripts/conversation-evals.ts [out.md]  (default conversation-evals.md)
 import { isDeepStrictEqual } from 'node:util';
 import { writeFileSync } from 'node:fs';
 import { Conversation } from '@/lib/conversation';
@@ -9,7 +9,7 @@ import { checkSchema } from '@/services/api/src/db/migrate';
 import { fixtureProvider } from '@/services/api/src/providers/fixture';
 import { buildApp } from '@/services/api/src/server';
 
-const out = process.argv[2] ?? 'factory/jobs/005-sqlite-database-in-services/evals.md';
+const out = process.argv[2] ?? 'conversation-evals.md';
 const config = {
   API_PORT: 0,
   CORS_ORIGIN: 'http://localhost:3000',

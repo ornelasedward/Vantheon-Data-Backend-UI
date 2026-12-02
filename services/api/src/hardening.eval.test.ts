@@ -1,7 +1,7 @@
 // Evals of the API hardening limits: inbound rate limit, Alpaca budget, cache caps. Fake clock,
 // fixture provider and recorded Alpaca JSON, no keys. Each case records (expected, actual) and asserts them.
 // Writes the table when EVALS_OUT is set:
-//   EVALS_OUT=factory/jobs/006-api-hardening-the-traderx/evals.md npx vitest run services/api/src/hardening.eval.test.ts
+//   EVALS_OUT=hardening-evals.md npx vitest run services/api/src/hardening.eval.test.ts
 import { writeFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Range } from '@/lib/candles';
