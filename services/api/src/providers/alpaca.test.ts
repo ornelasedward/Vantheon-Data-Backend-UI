@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UpstreamError } from '../errors';
 import { createAlpacaProvider } from './alpaca';
+import { BudgetExceededError, createRateBudget } from './budget';
 import bars1Day from './__fixtures__/alpaca/bars-1day.json';
 import { fakeAlpaca, json } from './__fixtures__/alpaca/fake';
 
@@ -137,5 +138,42 @@ describe('alpaca provider: failures', () => {
     await expect(provider(notJson).getBars('NVDA', '1M')).rejects.toBeInstanceOf(UpstreamError);
     const wrongShape = vi.fn().mockResolvedValue(json({ bars: 'nope' }));
     await expect(provider(wrongShape).getBars('NVDA', '1M')).rejects.toBeInstanceOf(UpstreamError);
+  });
+});
+
+describe('alpaca provider: budget', () => {
+  it('refuses before fetching once the budget is used, pages included', async () => {
+    const { fetch, requests } = fakeAlpaca();
+    const budget = createRateBudget({ perMinute: 2 });
+    const p = createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch, now: () => NOW, budget });
+    expect(await p.getBars('NVDA', '1D')).toHaveLength(3);
+    const err = await p.getSnapshot('NVDA').catch((e) => e);
+    expect(err).toBeInstanceOf(BudgetExceededError);
+    expect(err).toBeInstanceOf(UpstreamError);
+    expect(err.provider).toBe('alpaca');
+    expect(requests).toHaveLength(2);
+  });
+  it('does not retry a refusal, and counts every retry against the budget', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(json({ message: 'busy' }, 503)).mockResolvedValueOnce(json(bars1Day));
+    const budget = createRateBudget({ perMinute: 1 });
+    const err = await createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch, now: () => NOW, budget }).getBars('NVDA', '1M').catch((e) => e);
+    expect(err).toBeInstanceOf(BudgetExceededError);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('logs one warning per window, not per refusal', async () => {
+    let t = NOW.getTime();
+    const budget = createRateBudget({ perMinute: 1, now: () => t });
+    const warnings: string[] = [];
+    const p = createAlpacaProvider({
+      keyId: 'k', secretKey: 's', fetch: fakeAlpaca().fetch, now: () => new Date(t), budget,
+      log: { warn: (_obj, msg) => warnings.push(msg) },
+    });
+    await p.getSnapshot('NVDA');
+    for (let i = 0; i < 3; i++) await p.getSnapshot('NVDA').catch(() => {});
+    expect(warnings).toEqual(['alpaca budget exhausted']);
+    t += 60_000;
+    await p.getSnapshot('NVDA');
+    await p.getSnapshot('NVDA').catch(() => {});
+    expect(warnings).toHaveLength(2);
   });
 });

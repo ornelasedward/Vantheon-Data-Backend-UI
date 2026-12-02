@@ -10,7 +10,14 @@ import { fixtureProvider } from '@/services/api/src/providers/fixture';
 import { buildApp } from '@/services/api/src/server';
 
 const out = process.argv[2] ?? 'factory/jobs/005-sqlite-database-in-services/evals.md';
-const config = { API_PORT: 0, CORS_ORIGIN: 'http://localhost:3000', DATABASE_PATH: ':memory:' };
+const config = {
+  API_PORT: 0,
+  CORS_ORIGIN: 'http://localhost:3000',
+  DATABASE_PATH: ':memory:',
+  RATE_LIMIT_SYMBOLS_PER_MINUTE: 120,
+  CACHE_MAX_ENTRIES: 2000,
+  LAST_GOOD_MAX_ENTRIES: 2000,
+};
 
 const LONG = 'How is NVDA doing compared with last week? '.repeat(50).slice(0, 2000);
 

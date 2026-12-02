@@ -3,6 +3,7 @@ import type { Candle, Range } from '@/lib/candles';
 import { getQuote, type Quote } from '@/lib/market';
 import { UpstreamError } from '../errors';
 import { isMarketOpen } from '../market-hours';
+import { BudgetExceededError, createRateBudget, type RateBudget } from './budget';
 import type { MarketProvider, Snapshot } from './fixture';
 
 const BASE_URL = 'https://data.alpaca.markets';
@@ -11,6 +12,9 @@ const MAX_RETRIES = 2;
 const MAX_BACKOFF_MS = 2000;
 const MAX_PAGES = 3;
 const DAY_MS = 86_400_000;
+// Alpaca's free data plan allows 200 requests per minute; one budget per process.
+export const ALPACA_REQUESTS_PER_MINUTE = 200;
+const WARN_EVERY_MS = 60_000;
 
 // Upstream shapes, parsed at the boundary. Extra fields (n, vw, quote, minute bar) are dropped.
 const Bar = z.object({ t: z.string(), o: z.number(), h: z.number(), l: z.number(), c: z.number(), v: z.number() });
@@ -42,10 +46,25 @@ export function createAlpacaProvider(opts: {
   now?: () => Date;
   // Called once per HTTP attempt (retries and pages included), for the upstream call count.
   onCall?: (path: string) => void;
+  // Outbound budget, taken before every HTTP attempt; a refusal is a BudgetExceededError, never retried.
+  budget?: RateBudget;
+  log?: { warn(obj: object, msg: string): void };
 }): MarketProvider {
   const fetchFn = opts.fetch ?? fetch;
   const now = opts.now ?? (() => new Date());
+  const budget = opts.budget ?? createRateBudget({ perMinute: ALPACA_REQUESTS_PER_MINUTE });
   const headers = { 'APCA-API-KEY-ID': opts.keyId, 'APCA-API-SECRET-KEY': opts.secretKey };
+  let warnedAt = -Infinity;
+
+  // One warning per minute while refusing, not one per refusal.
+  function refuse(path: string): never {
+    const at = now().getTime();
+    if (at - warnedAt >= WARN_EVERY_MS) {
+      warnedAt = at;
+      opts.log?.warn({ provider: 'alpaca', path, perMinute: ALPACA_REQUESTS_PER_MINUTE }, 'alpaca budget exhausted');
+    }
+    throw new BudgetExceededError(`alpaca ${path}: budget of ${ALPACA_REQUESTS_PER_MINUTE}/min used`, 'alpaca');
+  }
 
   // One GET with feed=iex. Retries timeouts, 429 and 5xx up to MAX_RETRIES; anything else is an UpstreamError.
   async function get(path: string, params: Record<string, string>): Promise<unknown> {
@@ -53,6 +72,7 @@ export function createAlpacaProvider(opts: {
     for (const [k, v] of Object.entries({ ...params, feed: 'iex' })) url.searchParams.set(k, v);
 
     for (let attempt = 0; ; attempt++) {
+      if (!budget.tryTake()) refuse(path);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       let res: Response;
