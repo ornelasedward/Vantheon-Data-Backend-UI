@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import type { Candle, Range } from '@/lib/candles';
 import { getQuote, type Quote } from '@/lib/market';
-import { summarize, SymbolView, type Stat } from '@/lib/symbol-view';
 import { UpstreamError } from '../errors';
-import type { MarketProvider } from './fixture';
+import { isMarketOpen } from '../market-hours';
+import type { MarketProvider, Snapshot } from './fixture';
 
 const BASE_URL = 'https://data.alpaca.markets';
 const TIMEOUT_MS = 5000;
@@ -14,8 +14,8 @@ const DAY_MS = 86_400_000;
 
 // Upstream shapes, parsed at the boundary. Extra fields (n, vw, quote, minute bar) are dropped.
 const Bar = z.object({ t: z.string(), o: z.number(), h: z.number(), l: z.number(), c: z.number(), v: z.number() });
-const Snapshot = z.object({ latestTrade: z.object({ p: z.number(), t: z.string() }), dailyBar: Bar, prevDailyBar: Bar });
-const Snapshots = z.record(z.string(), Snapshot);
+const RawSnapshot = z.object({ latestTrade: z.object({ p: z.number(), t: z.string() }), dailyBar: Bar, prevDailyBar: Bar });
+const Snapshots = z.record(z.string(), RawSnapshot);
 const BarsPage = z.object({ bars: z.record(z.string(), z.array(Bar)).nullable(), next_page_token: z.string().nullable() });
 
 const BARS: Record<Range, { timeframe: string; days: number }> = {
@@ -26,21 +26,6 @@ const BARS: Record<Range, { timeframe: string; days: number }> = {
 };
 
 const nyDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
-const nyClock = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  weekday: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-
-// Regular session, weekdays 09:30-16:00 New York. No holiday calendar.
-export function isMarketOpen(at: Date): boolean {
-  const parts = Object.fromEntries(nyClock.formatToParts(at).map((p) => [p.type, p.value]));
-  if (parts.weekday === 'Sat' || parts.weekday === 'Sun') return false;
-  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
-  return minutes >= 9 * 60 + 30 && minutes < 16 * 60;
-}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -55,6 +40,8 @@ export function createAlpacaProvider(opts: {
   secretKey: string;
   fetch?: typeof fetch;
   now?: () => Date;
+  // Called once per HTTP attempt (retries and pages included), for the upstream call count.
+  onCall?: (path: string) => void;
 }): MarketProvider {
   const fetchFn = opts.fetch ?? fetch;
   const now = opts.now ?? (() => new Date());
@@ -70,6 +57,7 @@ export function createAlpacaProvider(opts: {
       const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
       let res: Response;
       try {
+        opts.onCall?.(path);
         res = await fetchFn(url, { headers, signal: controller.signal });
       } catch (err) {
         if (!controller.signal.aborted) throw new UpstreamError(`alpaca ${path}: ${(err as Error).message}`, 'alpaca');
@@ -101,9 +89,24 @@ export function createAlpacaProvider(opts: {
     return result.data;
   }
 
-  async function snapshot(symbol: string) {
+  async function getSnapshot(symbol: string): Promise<Snapshot | null> {
     const path = '/v2/stocks/snapshots';
-    return parse(Snapshots, await get(path, { symbols: symbol }), path)[symbol] ?? null;
+    const snap = parse(Snapshots, await get(path, { symbols: symbol }), path)[symbol];
+    if (!snap) return null;
+
+    const price = snap.latestTrade.p;
+    const quote: Quote = {
+      symbol,
+      name: getQuote(symbol)?.name ?? symbol,
+      assetClass: 'equity',
+      price,
+      changePct24h: (price / snap.prevDailyBar.c - 1) * 100,
+      asOf: new Date(snap.latestTrade.t).toISOString(),
+      source: 'alpaca-iex',
+      delayed: false,
+      marketOpen: isMarketOpen(now()),
+    };
+    return { quote, dayHigh: snap.dailyBar.h, dayLow: snap.dailyBar.l, dayVolume: snap.dailyBar.v };
   }
 
   async function getBars(symbol: string, range: Range): Promise<Candle[] | null> {
@@ -135,47 +138,5 @@ export function createAlpacaProvider(opts: {
     return bars;
   }
 
-  async function getSymbolView(symbol: string, range: Range): Promise<SymbolView | null> {
-    const [snap, bars, year] = await Promise.all([
-      snapshot(symbol),
-      getBars(symbol, range),
-      range === '1Y' ? null : getBars(symbol, '1Y'),
-    ]);
-    const yearBars = range === '1Y' ? bars : year;
-    if (!snap || !bars || !yearBars) return null;
-
-    const price = snap.latestTrade.p;
-    const quote: Quote = {
-      symbol,
-      name: getQuote(symbol)?.name ?? symbol,
-      assetClass: 'equity',
-      price,
-      changePct24h: (price / snap.prevDailyBar.c - 1) * 100,
-      asOf: new Date(snap.latestTrade.t).toISOString(),
-      source: 'alpaca-iex',
-      delayed: false,
-      marketOpen: isMarketOpen(now()),
-    };
-    const dayHigh = snap.dailyBar.h;
-    const dayLow = snap.dailyBar.l;
-    // Include the day range so the 52w range always contains it.
-    const stats: Stat[] = [
-      { label: 'Day high', value: dayHigh, unit: 'USD' },
-      { label: 'Day low', value: dayLow, unit: 'USD' },
-      { label: '24h volume', value: snap.dailyBar.v },
-      { label: '52w high', value: Math.max(dayHigh, ...yearBars.map((b) => b.h)), unit: 'USD' },
-      { label: '52w low', value: Math.min(dayLow, ...yearBars.map((b) => b.l)), unit: 'USD' },
-    ];
-
-    return SymbolView.parse({
-      quote,
-      range,
-      bars,
-      stats,
-      summary: { text: summarize(quote, stats), asOf: quote.asOf, model: 'template' },
-      stale: false,
-    });
-  }
-
-  return { name: 'alpaca', getSymbolView, getBars };
+  return { name: 'alpaca', getSnapshot, getBars };
 }
