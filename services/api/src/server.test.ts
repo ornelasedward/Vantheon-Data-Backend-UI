@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Candle } from '@/lib/candles';
+import { Candle, type Range } from '@/lib/candles';
 import { SymbolView } from '@/lib/symbol-view';
 import { MemoryCacheStore } from './cache/store';
 import { UpstreamError } from './errors';
@@ -8,24 +8,30 @@ import { buildApp } from './server';
 
 const config = { API_PORT: 0, CORS_ORIGIN: 'http://localhost:3000' };
 
-// Fixture provider with call counting and a switchable failure.
+// Fixture provider with per-method call counting and a switchable failure.
 function fakeProvider(name = 'fixture') {
   const fake = {
-    calls: 0,
+    calls: { snapshot: 0, bars: 0 },
     fail: null as Error | null,
     name,
-    async getSymbolView(symbol, range) {
-      fake.calls++;
+    async getSnapshot(symbol: string) {
+      fake.calls.snapshot++;
       if (fake.fail) throw fake.fail;
-      return fixtureProvider.getSymbolView(symbol, range);
+      return fixtureProvider.getSnapshot(symbol);
     },
-    async getBars(symbol, range) {
-      fake.calls++;
+    async getBars(symbol: string, range: Range) {
+      fake.calls.bars++;
       if (fake.fail) throw fake.fail;
       return fixtureProvider.getBars(symbol, range);
     },
-  } satisfies MarketProvider & { calls: number; fail: Error | null };
+  } satisfies MarketProvider & { calls: { snapshot: number; bars: number }; fail: Error | null };
   return fake;
+}
+
+// One clock for the cache store and the service. Starts Tue 2026-12-01 10:00 New York (market open).
+function clock() {
+  const c = { t: Date.parse('2026-12-01T15:00:00Z') };
+  return { c, store: new MemoryCacheStore(() => c.t), now: () => new Date(c.t) };
 }
 
 const app = (deps: Parameters<typeof buildApp>[0] = {}) => buildApp({ config, ...deps });
@@ -131,39 +137,41 @@ describe('health and unknown routes', () => {
 });
 
 describe('symbol cache and provider failures', () => {
-  it('makes one provider call for two view requests inside 5 s', async () => {
+  it('makes one snapshot call and one call per bars range for two view requests inside 5 s', async () => {
     const provider = fakeProvider();
-    const a = await app({ provider });
+    const { store, now } = clock();
+    const a = await app({ provider, store, now });
     await a.inject('/api/symbols/NVDA');
     await a.inject('/api/symbols/NVDA');
-    expect(provider.calls).toBe(1);
+    expect(provider.calls).toEqual({ snapshot: 1, bars: 2 });
   });
   it('makes one provider call for 10 concurrent misses', async () => {
     const provider = fakeProvider();
     const a = await app({ provider });
     const res = await Promise.all(Array.from({ length: 10 }, () => a.inject('/api/symbols/NVDA/bars?range=1M')));
     expect(res.every((r) => r.statusCode === 200)).toBe(true);
-    expect(provider.calls).toBe(1);
+    expect(provider.calls.bars).toBe(1);
   });
-  it('calls the provider again after the TTL', async () => {
-    let now = 0;
+  it('calls the snapshot again after its TTL, and not the bars', async () => {
     const provider = fakeProvider();
-    const a = await app({ provider, store: new MemoryCacheStore(() => now) });
+    const { c, store, now } = clock();
+    const a = await app({ provider, store, now });
     await a.inject('/api/symbols/NVDA');
-    now = 5_000;
+    c.t += 5_000;
     await a.inject('/api/symbols/NVDA');
-    expect(provider.calls).toBe(2);
+    expect(provider.calls).toEqual({ snapshot: 2, bars: 2 });
   });
-  it('serves the last-good view with stale: true when the provider fails', async () => {
-    let now = 0;
+  it('serves the last-good snapshot with stale: true when the provider fails, with no bars call', async () => {
     const provider = fakeProvider();
-    const a = await app({ provider, store: new MemoryCacheStore(() => now) });
+    const { c, store, now } = clock();
+    const a = await app({ provider, store, now });
     expect((await a.inject('/api/symbols/NVDA')).json().stale).toBe(false);
-    now = 5_000;
+    c.t += 5_000;
     provider.fail = new UpstreamError('fixture down');
     const res = await a.inject('/api/symbols/NVDA');
     expect(res.statusCode).toBe(200);
     expect(SymbolView.parse(res.json()).stale).toBe(true);
+    expect(provider.calls).toEqual({ snapshot: 2, bars: 2 });
   });
   it('returns 502 FIXTURE_UPSTREAM when the provider fails with no last-good', async () => {
     const provider = fakeProvider();
@@ -180,23 +188,25 @@ describe('symbol cache and provider failures', () => {
     expectErrorBody(res.json(), 'ALPACA_UPSTREAM');
   });
   it('serves the last-good view with stale: true when the Alpaca provider fails', async () => {
-    let now = 0;
     const provider = fakeProvider('alpaca');
-    const a = await app({ provider, store: new MemoryCacheStore(() => now) });
+    const { c, store, now } = clock();
+    const a = await app({ provider, store, now });
     expect((await a.inject('/api/symbols/NVDA')).statusCode).toBe(200);
-    now = 5_000;
+    c.t += 5_000;
     provider.fail = new UpstreamError('alpaca down', 'alpaca');
     const res = await a.inject('/api/symbols/NVDA');
     expect(res.statusCode).toBe(200);
     expect(SymbolView.parse(res.json()).stale).toBe(true);
+    expect(provider.calls.bars).toBe(2);
   });
   it('chat builds its card through the symbols service, sharing its cache', async () => {
     const provider = fakeProvider();
-    const a = await app({ provider });
+    const { store, now } = clock();
+    const a = await app({ provider, store, now });
     await a.inject('/api/symbols/NVDA');
     const res = await a.inject({ method: 'POST', url: '/api/chat', headers: { 'content-type': 'application/json' }, payload: { message: 'how is NVDA doing?' } });
     expect(SymbolView.parse(res.json().view).quote.symbol).toBe('NVDA');
-    expect(provider.calls).toBe(1);
+    expect(provider.calls).toEqual({ snapshot: 1, bars: 2 });
   });
   it('chat falls back to the fixture view when the provider fails with no last-good', async () => {
     const provider = fakeProvider('alpaca');

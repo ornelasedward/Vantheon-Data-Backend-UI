@@ -35,10 +35,11 @@ function stateFor(store: CacheStore) {
 
 // Read-through: fresh hit -> value; miss -> one shared load per key; a failed load
 // serves the last-good value as stale, or rethrows when there is none.
+// `ttlSeconds` may be a function of the loaded value.
 export async function cached<T>(
   store: CacheStore,
   key: string,
-  ttlSeconds: number,
+  ttlSeconds: number | ((value: T) => number),
   load: () => Promise<T>,
 ): Promise<{ value: T; stale: boolean }> {
   const hit = await store.get<T>(key);
@@ -49,7 +50,7 @@ export async function cached<T>(
   if (!pending) {
     pending = (async () => {
       const value = await load();
-      await store.set(key, value, ttlSeconds);
+      await store.set(key, value, typeof ttlSeconds === 'function' ? ttlSeconds(value) : ttlSeconds);
       lastGood.set(key, value);
       return value;
     })().finally(() => inflight.delete(key));

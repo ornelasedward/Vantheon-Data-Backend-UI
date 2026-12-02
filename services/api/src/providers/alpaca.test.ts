@@ -1,33 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UpstreamError } from '../errors';
-import { createAlpacaProvider, isMarketOpen } from './alpaca';
+import { createAlpacaProvider } from './alpaca';
 import bars1Day from './__fixtures__/alpaca/bars-1day.json';
-import barsEmpty from './__fixtures__/alpaca/bars-empty.json';
-import bars5MinPage1 from './__fixtures__/alpaca/bars-5min-page1.json';
-import bars5MinPage2 from './__fixtures__/alpaca/bars-5min-page2.json';
-import snapshotsNvda from './__fixtures__/alpaca/snapshots-nvda.json';
+import { fakeAlpaca, json } from './__fixtures__/alpaca/fake';
 
 // Tuesday 2026-12-01 22:00 UTC = 17:00 New York, after the close.
 const NOW = new Date('2026-12-01T22:00:00Z');
-
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
-
-// Fake Alpaca: answers from the recorded JSON by path, timeframe and page token; records every request.
-function fakeAlpaca() {
-  const requests: { url: URL; headers: Record<string, string> }[] = [];
-  const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(String(input));
-    requests.push({ url, headers: init?.headers as Record<string, string> });
-    const symbols = url.searchParams.get('symbols');
-    if (url.pathname === '/v2/stocks/snapshots') return json(symbols === 'NVDA' ? snapshotsNvda : {});
-    if (symbols !== 'NVDA') return json(barsEmpty);
-    if (url.searchParams.get('timeframe') === '5Min')
-      return json(url.searchParams.get('page_token') ? bars5MinPage2 : bars5MinPage1);
-    return json(bars1Day);
-  });
-  return { fetch, requests };
-}
 
 const provider = (fetch: typeof globalThis.fetch) =>
   createAlpacaProvider({ keyId: 'key-id', secretKey: 'secret', fetch, now: () => NOW });
@@ -38,8 +16,8 @@ afterEach(() => {
 
 describe('alpaca provider: mapping', () => {
   it('maps the snapshot to a Quote', async () => {
-    const view = await provider(fakeAlpaca().fetch).getSymbolView('NVDA', '1M');
-    expect(view?.quote).toEqual({
+    const snap = await provider(fakeAlpaca().fetch).getSnapshot('NVDA');
+    expect(snap?.quote).toEqual({
       symbol: 'NVDA',
       name: 'NVIDIA Corp.',
       assetClass: 'equity',
@@ -51,20 +29,13 @@ describe('alpaca provider: mapping', () => {
       marketOpen: false,
     });
   });
-  it('builds stats from the daily bar and the 1Y bars', async () => {
-    const view = await provider(fakeAlpaca().fetch).getSymbolView('NVDA', '1M');
-    expect(view?.stats).toEqual([
-      { label: 'Day high', value: 159.975, unit: 'USD' },
-      { label: 'Day low', value: 155.61, unit: 'USD' },
-      { label: '24h volume', value: 4612926 },
-      { label: '52w high', value: 159.975, unit: 'USD' },
-      { label: '52w low', value: 141.2, unit: 'USD' },
-    ]);
-    expect(view?.summary.text).toContain('NVIDIA Corp. is up 2.86% today at');
+  it('takes the day range and volume from the daily bar', async () => {
+    const snap = await provider(fakeAlpaca().fetch).getSnapshot('NVDA');
+    expect(snap).toMatchObject({ dayHigh: 159.975, dayLow: 155.61, dayVolume: 4612926 });
   });
   it('returns null for a symbol absent from the snapshot', async () => {
     const p = provider(fakeAlpaca().fetch);
-    expect(await p.getSymbolView('ZZZZ', '1M')).toBeNull();
+    expect(await p.getSnapshot('ZZZZ')).toBeNull();
     expect(await p.getBars('ZZZZ', '1W')).toBeNull();
   });
   it('returns ascending bars with t in UTC ms', async () => {
@@ -90,7 +61,9 @@ describe('alpaca provider: mapping', () => {
   });
   it('sends feed=iex and both auth headers on every request', async () => {
     const { fetch, requests } = fakeAlpaca();
-    await provider(fetch).getSymbolView('NVDA', '1D');
+    const p = provider(fetch);
+    await p.getSnapshot('NVDA');
+    await p.getBars('NVDA', '1D');
     expect(requests.length).toBeGreaterThanOrEqual(3);
     for (const r of requests) {
       expect(r.url.origin).toBe('https://data.alpaca.markets');
@@ -135,6 +108,12 @@ describe('alpaca provider: failures', () => {
     expect(err.provider).toBe('alpaca');
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it('reports every HTTP attempt to onCall, retries included', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(json({ message: 'busy' }, 503)).mockResolvedValueOnce(json(bars1Day));
+    const calls: string[] = [];
+    await createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch, now: () => NOW, onCall: (path) => calls.push(path) }).getBars('NVDA', '1M');
+    expect(calls).toEqual(['/v2/stocks/bars', '/v2/stocks/bars']);
+  });
   it('makes at most 3 attempts on repeated 5xx', async () => {
     const fetch = vi.fn().mockImplementation(async () => json({}, 500));
     await expect(provider(fetch).getBars('NVDA', '1M')).rejects.toBeInstanceOf(UpstreamError);
@@ -158,15 +137,5 @@ describe('alpaca provider: failures', () => {
     await expect(provider(notJson).getBars('NVDA', '1M')).rejects.toBeInstanceOf(UpstreamError);
     const wrongShape = vi.fn().mockResolvedValue(json({ bars: 'nope' }));
     await expect(provider(wrongShape).getBars('NVDA', '1M')).rejects.toBeInstanceOf(UpstreamError);
-  });
-});
-
-describe('isMarketOpen', () => {
-  it('is true only on weekdays 09:30-16:00 New York', () => {
-    expect(isMarketOpen(new Date('2026-12-01T14:29:00Z'))).toBe(false); // Tue 09:29
-    expect(isMarketOpen(new Date('2026-12-01T14:30:00Z'))).toBe(true); // Tue 09:30
-    expect(isMarketOpen(new Date('2026-12-01T20:59:00Z'))).toBe(true); // Tue 15:59
-    expect(isMarketOpen(new Date('2026-12-01T21:00:00Z'))).toBe(false); // Tue 16:00
-    expect(isMarketOpen(new Date('2026-12-05T15:00:00Z'))).toBe(false); // Sat 10:00
   });
 });
