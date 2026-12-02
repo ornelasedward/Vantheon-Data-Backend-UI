@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Chat End to End</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a walkthrough of the system for the owner and an interview panel
+   IDEA a step-by-step user journey, like a storyboard: each moment the user acts, and the path that action takes
+   PICTURE six stages stacked top to bottom, each a left-to-right chain of cards from the user to the data source and back
+   COLOUR white ground, ink, slate for API parts, grey-green for Alpaca and SQLite, red for today's changes
+   TYPE Source Serif 4 display + Inter text
+   LAYOUT red tab and title; stages as rows (title left, chain right); below 1000px the chain runs downward; then a parts table */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#10191e);--ink:light-dark(#121212,#e8edf0);--muted:light-dark(#4f5a61,#9fb0ba);--red:light-dark(#e3120b,#ff5a4e);--slate:light-dark(#2e6f8e,#7fb6d1);--api:light-dark(#eaf2f6,#18303c);--ext:light-dark(#eef1ec,#1d2a24);--extb:light-dark(#5d7a68,#8fb3a0);--panel:light-dark(#f3f6f8,#15232b);--rule:light-dark(#c9d3d8,#2b3d47);--line:light-dark(#6b7a83,#7f939e)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(22px,3.5vw,44px);padding-inline:max(5vw,16px)}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:600;font-size:14px;padding:4px 10px;margin-bottom:16px}
+h1,h2,h3.st{font-family:"Source Serif 4",Georgia,serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4vw,44px);max-width:22ch}
+h2{font-size:clamp(22px,2.4vw,30px);margin-bottom:8px}
+.lede{font-size:17px;margin:12px 0 0;max-width:72ch;color:var(--muted)}
+.key{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:14px;margin-top:16px;color:var(--muted)}
+.key span{display:flex;align-items:center;gap:7px}
+.sw{width:20px;height:13px;border:1.5px solid var(--slate);background:var(--api);display:inline-block;border-radius:3px}
+.sw.e{border-color:var(--extb);background:var(--ext)}
+.sw.u{border-color:var(--ink);background:var(--bg)}
+.stage{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:24px 0;border-top:1px solid var(--rule)}
+.stage>div:first-child{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}
+.stage:first-child{border-top:3px solid var(--ink)}
+h3.st{font-size:22px}
+.act{margin:0;font-size:15px;color:var(--muted)}
+.flow{display:flex;align-items:stretch}
+.card{flex:1 1 0;border-radius:9px;padding:11px 12px;background:var(--bg);border:1px solid var(--rule)}
+.card b{display:block;font-size:15px;line-height:1.25}
+.card p{margin:4px 0 0;font-size:13.5px;line-height:1.4;color:var(--muted)}
+.card .new{display:block;margin-top:6px;font-size:12.5px;font-weight:600;color:var(--red);line-height:1.35}
+.k-you{border:1.5px solid var(--ink)}
+.k-api{background:var(--api);border-color:var(--slate)}
+.k-ext{background:var(--ext);border-color:var(--extb)}
+.arr{flex:0 0 42px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--line)}
+.arr span{font-size:11.5px;line-height:1.15;text-align:center;color:var(--muted);max-width:46px}
+.arr i{font-style:normal;font-size:20px;line-height:1}
+.parts{width:100%;border-collapse:collapse;font-size:15px}
+.parts th{text-align:left;font-size:13px;font-weight:600;color:var(--muted);border-bottom:2px solid var(--ink);padding:8px 12px 8px 0}
+.parts td{border-bottom:1px solid var(--rule);padding:10px 12px 10px 0;vertical-align:top}
+.parts td:first-child{font-weight:600;white-space:nowrap}
+.ept td:first-child{white-space:nowrap}
+.ept td:first-child code{font-size:13px;font-weight:600;white-space:nowrap;overflow-wrap:normal}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px}
+.newlist{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:14px}
+.newlist div{background:var(--panel);padding:12px 14px;font-size:14px}
+.newlist b{display:block;color:var(--red);font-size:13px;margin-bottom:3px}
+.foot{font-size:13px;color:var(--muted);border-top:1px solid var(--rule)}
+code{font-size:12.5px;background:var(--panel);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.board{position:relative;min-width:760px;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:34px 40px;padding:8px 2px 4px}
+.board>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:2}
+.api{position:relative;background:var(--panel);border:1px solid var(--rule);border-radius:14px;padding:44px 18px 18px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:30px}
+.api>.lbl{position:absolute;z-index:4;top:12px;left:18px;font-size:14px;font-weight:600;color:var(--slate);background:var(--panel);padding:2px 8px 2px 0}
+.side{display:flex;flex-direction:column;justify-content:center}
+.ext2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:30px;padding-inline:19px}
+.board .card{position:relative;z-index:3;flex:none}
+.board .card code{display:inline-block;margin-top:7px;font-size:12px}
+.gap{visibility:hidden}
+.cachebox{border:1.5px solid var(--slate);background:var(--api);border-radius:12px;padding:16px 18px}
+.cachebox h3{margin:0 0 10px;font-size:17px}
+.cachegrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;font-size:14.5px;color:var(--muted)}
+.cachegrid b{display:block;color:var(--ink);font-size:15px;margin-bottom:3px}
+@media(max-width:800px){.cachegrid{grid-template-columns:minmax(0,1fr)}}
+.colh{position:relative;z-index:3;background:var(--panel);font-size:13.5px;color:var(--muted);border-bottom:2px solid var(--slate);padding-bottom:6px;margin-bottom:-14px}
+.colh b{color:var(--slate)}
+.mods{list-style:none;margin:6px 0 0;padding:0;font-size:13.5px;line-height:1.4;color:var(--muted)}
+.mods li{margin:3px 0}
+.card .mods b,.card .ep{display:inline;font-size:inherit;color:var(--ink);font-weight:600}
+.notbuilt{display:inline-block;vertical-align:middle;font-family:Inter,sans-serif;font-size:13px;font-weight:600;letter-spacing:0;color:var(--muted);border:1.5px dashed var(--muted);border-radius:4px;padding:2px 8px;margin-left:8px}
+.cmp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.cmp .col{background:var(--panel);border-radius:12px;padding:16px}
+.ch{margin:0 0 12px;font-size:17px}
+.sbox{border-radius:8px;padding:9px 12px;font-weight:600;font-size:14.5px;border:1px solid var(--rule);background:var(--bg)}
+.sbox span{display:block;font-weight:400;font-size:13px;color:var(--muted);margin-top:2px}
+.sbox.you{border:1.5px solid var(--ink)}
+.sbox.api{background:var(--api);border-color:var(--slate)}
+.sbox.ext{background:var(--ext);border-color:var(--extb)}
+.sbox.plan{border:1.5px dashed var(--slate);background:var(--api)}
+.dn{font-size:12.5px;color:var(--line);text-align:center;padding:4px 0}
+.row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:800px){.cmp{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1000px){.flow{flex-direction:column}.arr{flex:0 0 auto;flex-direction:row;gap:8px;padding:5px 0 5px 14px;justify-content:flex-start}.arr span{max-width:none}.arr i{transform:rotate(90deg)}}
+@media(max-width:600px){.parts{font-size:14px}.parts thead{display:none}.parts tr{display:grid;padding:10px 0;border-bottom:1px solid var(--rule)}.parts td{border:0;padding:2px 0}.parts td::before{content:attr(data-l)": ";font-weight:600;color:var(--muted)}.parts td:first-child::before{content:none}}
+</style>
+</head>
+<body>
+<header class="band wrap">
+  <span class="tab">Market Chat · end to end</span>
+  <h1>How Market Chat works, end to end</h1>
+  <p class="lede">The whole system first, then what happens step by step when you ask about a stock. Each step follows one action left to right: from you, through the API, to where the data comes from, and back to your screen.</p>
+  <div class="key">
+    <span><i class="sw u"></i>You and the web app</span>
+    <span><i class="sw"></i>Inside the API (one Node process)</span>
+    <span><i class="sw e"></i>Alpaca or the database</span>
+  </div>
+</header>
+
+<section class="band wrap" style="padding-top:0" aria-label="System map">
+  <h2>The whole system</h2>
+  <p class="lede" style="margin:0 0 16px">Every part that exists today and how they connect. The steps below walk through it in the order you use it.</p>
+  <div class="scroll">
+    <div class="board" id="board">
+      <svg id="wires" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--line)"/></marker></defs><g id="paths"></g></svg>
+      <div class="card k-you" id="web"><b>Web app</b><p>Next.js chat, symbol cards and the full symbol screen. Renders only: every number comes from the API, never from Alpaca.</p><code>app/ · components/ · lib/api/client.ts</code></div>
+      <div></div>
+      <div class="api" id="api">
+        <span class="lbl">Node API · one process · keys, cache and budget live here</span>
+        <div class="colh"><b>Live path</b>: prices pushed to you as trades happen (read bottom to top)</div>
+        <div class="colh"><b>Request path</b>: answers when you ask (read top to bottom)</div>
+        <div class="card k-api" id="hub"><b>/hubs/market</b><p>WebSocket endpoint, one connection per browser tab. Subscribe per stock; receives price, chart bar and status pushes.</p><code>routes/market-hub.ts</code></div>
+        <div class="card k-api" id="routes"><b>REST routes</b><p>The endpoints: <b class="ep">/api/chat</b>, <b class="ep">/api/conversations</b>, <b class="ep">/api/symbols</b>, <b class="ep">/api/watchlists</b>. Each checks its input; market data is limited to 120 requests a minute per visitor; errors come back as { code, message }.</p><code>routes/</code><span class="new">New: gzip responses and ETags</span></div>
+        <div class="card k-api" id="live"><b>Live service</b><p>Counts who watches each stock, groups trades every 250 ms, writes each price into the cache and fans it out.</p><code>services/live.ts</code></div>
+        <div class="card k-api" id="services"><b>Services</b><p>The logic, one module per job:</p><ul class="mods"><li><b>chat</b>: writes the reply to your message and attaches the card</li><li><b>universe</b>: works out which stock a message means</li><li><b>symbols</b>: builds a stock's view from the cache</li><li><b>conversations</b>: saves and reloads chats in SQLite</li><li><b>watchlists</b>: loads your list, prices from the cache</li><li><b>daily-bars</b>: past daily prices in SQLite</li></ul><code>services/</code><span class="new">New: honest when Alpaca is down; old chats always reload</span></div>
+        <div class="card gap" aria-hidden="true"><b>.</b><p>.</p></div>
+        <div class="card k-api" id="cache"><b>Cache</b><p>Recent answers in API memory, one entry per Alpaca call, short lifetimes. <b class="ep">Read only by REST</b> (services look it up); <b class="ep">written</b> by REST misses and by live trades. Never sent over the WebSocket.</p><code>cache/store.ts</code><span class="new">New: just-expired values answer at once and refresh behind</span></div>
+        <div class="card k-api" id="stream"><b>Alpaca stream</b><p>The API's single live connection to Alpaca. Subscribes only to watched stocks, up to 30; reconnects on its own.</p><code>providers/alpaca-stream.ts</code></div>
+        <div class="card k-api" id="client"><b>Alpaca client</b><p>Every REST call to Alpaca: timeout, 2 retries, at most 200 calls a minute.</p><code>providers/alpaca.ts</code><span class="new">New: stocks asked for together share one call; one bad stock can't fail the batch</span></div>
+      </div>
+      <div class="side"><div class="card k-ext" id="sqlite"><b>SQLite</b><p>Saved chats, the watchlist and past daily prices. Prices are added only when someone asks for history: missing days come from Alpaca, then stay stored. The live stream never writes here.</p><code>services/api/migrations/</code></div></div>
+      <div class="ext2">
+        <div class="card k-ext" id="iex"><b>Alpaca IEX feed</b><p>Live trades and minute bars, from the IEX exchange only (a small share of all volume).</p></div>
+        <div class="card k-ext" id="rest"><b>Alpaca REST</b><p>Latest prices, chart bars and the list of every tradable US stock.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band wrap" style="padding-top:0">
+  <div class="cachebox">
+    <h3>How the cache is used</h3>
+    <div class="cachegrid">
+      <div><b>Read</b>Only through REST. A browser asks <code>GET /api/symbols/NVDA</code>; the service looks in the cache and answers from it, or fetches from Alpaca first.</div>
+      <div><b>Written</b>Two ways: a REST miss saves what Alpaca returned, and each live trade updates the saved price (write-through).</div>
+      <div><b>Not the WebSocket</b>The hub never reads the cache. The live service sends each trade to browsers and writes it into the cache at the same moment, so REST and live always agree.</div>
+    </div>
+  </div>
+</section>
+
+<section class="band wrap" style="padding-top:0" aria-label="Endpoints">
+  <h2>The 7 endpoints</h2>
+  <p class="lede" style="margin:0 0 14px">Six REST endpoints that answer when asked, and one WebSocket that stays open. Every REST answer is compressed, and errors come back as { code, message }.</p>
+  <table class="parts ept"><thead><tr><th>Endpoint</th><th>What it does</th><th>Used by</th><th>Data from</th><th>Limits</th></tr></thead><tbody id="eps"></tbody></table>
+</section>
+
+<section class="band wrap" style="padding-top:0;padding-bottom:0">
+  <h2>Step by step</h2>
+  <p class="lede" style="margin:0">Six moments, in the order you meet them.</p>
+</section>
+
+<section class="band wrap" style="padding-top:0" id="stages" aria-label="User journey"></section>
+
+<section class="band wrap" style="padding-top:0">
+  <h2>The parts, plainly</h2>
+  <p class="lede" style="margin:0 0 14px">Everything on the API side is a module inside one Node process; there are no separate workers. Only two kinds of connection stay open.</p>
+  <table class="parts"><thead><tr><th>Part</th><th>What it is</th><th>Runs in</th><th>Stays connected?</th></tr></thead><tbody id="parts"></tbody></table>
+</section>
+
+<section class="band wrap" style="padding-top:0">
+  <h2>Changed today</h2>
+  <div class="newlist" id="news"></div>
+</section>
+
+<section class="band wrap" style="padding-top:0" aria-label="How it scales">
+  <h2>How it would scale <span class="notbuilt">Notes, not built</span></h2>
+  <p class="lede" style="margin:0 0 18px">Today it is one Node process on one server. Its cost grows with how many different stocks people watch, not how many people watch. Scaling out is a set of swaps behind interfaces that already exist, done when a real limit is hit.</p>
+  <div class="cmp">
+    <div class="col">
+      <h3 class="ch">Today: one server</h3>
+      <div class="sbox you">Browsers</div><div class="dn">↓ REST and one WebSocket per tab</div>
+      <div class="sbox api">One Node API process<span>REST routes · hub · live service · cache in memory · rate-limit counters · Alpaca budget</span></div><div class="dn">↓</div>
+      <div class="row2"><div class="sbox ext">Alpaca<span>REST + one stream</span></div><div class="sbox ext">SQLite file<span>one disk, one writer</span></div></div>
+    </div>
+    <div class="col">
+      <h3 class="ch">Scaled: many servers</h3>
+      <div class="sbox you">Browsers, apps, agents</div><div class="dn">↓</div>
+      <div class="sbox plan">CDN<span>absorbs shared market reads (headers already allow it)</span></div><div class="dn">↓</div>
+      <div class="sbox plan">API × N behind a load balancer<span>same routes and services; no state of their own</span></div><div class="dn">↓ ↑ pub/sub</div>
+      <div class="row2"><div class="sbox plan">Redis<span>shared cache, counters, Alpaca budget, pub/sub</span></div><div class="sbox plan">Stream worker × 1<span>holds the one Alpaca stream, publishes trades; standby takes over</span></div></div><div class="dn">↓</div>
+      <div class="row2"><div class="sbox ext">Alpaca (paid plan)<span>full market feed, more symbols</span></div><div class="sbox ext">Postgres<span>same tables; replicas for reads</span></div></div>
+    </div>
+  </div>
+  <table class="parts ept" style="margin-top:22px"><thead><tr><th>Step</th><th>Do it when</th><th>What changes</th><th>What stays the same</th></tr></thead><tbody id="scale"></tbody></table>
+</section>
+
+<footer class="band wrap foot">Reflects <code>main</code> at 7150ce4 (jobs 013 to 017 merged and pushed), 2 Dec 2026. Detail: <code>docs/ARCHITECTURE.md</code>, <code>docs/DATA-AUDIT.md</code>.</footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const S=[
+ ['You ask about a stock','Type "how is NVDA doing?" in the chat.',[
+  ['you','Chat','Sends your message to the API.'],'REST',
+  ['api','Chat route and service','Checks the message, then works out the stock: NVDA, $NVDA or "nvidia".'],'',
+  ['api','Cache','Recent price and chart in memory? Fresh: use it. Just expired: use it and refresh behind.','Refresh behind'],'missing',
+  ['ext','Alpaca REST','Latest price and today’s bars; several stocks share one call.','One call for many stocks'],'',
+  ['ext','SQLite','Past daily prices (only missing days come from Alpaca). Saves your message and the reply.'],'',
+  ['you','Reply with a card','Price, change, chart, stats and a summary. Every number shows its source and time.','Honest when Alpaca is down']]],
+ ['The card goes live','Nothing: the card subscribes on its own.',[
+  ['you','Card','Uses the page’s one WebSocket to the API, shared by every card on it.'],'subscribe NVDA',
+  ['api','/hubs/market','The API’s WebSocket endpoint: one open connection per browser tab.'],'',
+  ['api','Live service','Adds you to NVDA’s watchers. The first watcher of a stock starts its live feed.'],'',
+  ['api','Alpaca stream','The API’s one connection to Alpaca. Opens in market hours while anyone watches.'],'subscribe',
+  ['ext','Alpaca IEX feed','Starts sending NVDA trades and minute bars, from the IEX exchange only.']]],
+ ['The price moves','Someone in the market buys NVDA on the IEX exchange. (A market trade the app watches; the app itself does not trade.)',[
+  ['ext','Alpaca IEX feed','Sends the trade: price, size and time.'],'',
+  ['api','Alpaca stream','Receives it on its one connection.'],'',
+  ['api','Live service','Updates today’s price and the forming 5-minute bar; at most 4 updates a second.'],'write-through',
+  ['api','Cache','The saved NVDA price changes too, so a REST read right after shows the same number.'],'push',
+  ['api','/hubs/market','Sends the update down every tab watching NVDA.'],'',
+  ['you','Your screen','Price, change and the live dot move.']]],
+ ['You open the full view','Tap the card.',[
+  ['you','Symbol screen','Slides up over the chat.'],'REST',
+  ['api','REST routes','Ask for NVDA’s view and your watchlist. Each visitor gets 120 requests a minute.','Compressed, with ETags'],'',
+  ['api','Cache','Answers from memory if still fresh; otherwise one shared Alpaca call.'],'',
+  ['ext','SQLite','The watchlist’s stocks; their prices come from the cache.'],'',
+  ['you','Full view','Big live price, chart, stats, summary and watchlist. The same WebSocket keeps it live.']]],
+ ['You change the chart range','Tap 1M, 3M, YTD or 1Y.',[
+  ['you','Range tab','Asks for that range’s bars.'],'REST',
+  ['api','REST route','Same per-visitor limit.'],'',
+  ['ext','SQLite','A year of past days, filled once from Alpaca, then read from disk.','Filled once, any order'],'',
+  ['api','Cache','Today’s forming bar, from the latest price, goes on the end.'],'',
+  ['you','Chart','Redrawn for the new range.']]],
+ ['You leave, or the connection drops','Close the card, switch away or lose signal.',[
+  ['you','Browser','Unsubscribes. If the connection dropped, it reconnects after a short wait.'],'',
+  ['api','Live service','Removes you. The last watcher of a stock stops its feed; with nobody watching, the Alpaca connection closes after 10 s.'],'after reconnect',
+  ['api','REST routes','The browser re-reads the view, so the screen is right again.'],'',
+  ['you','Your screen','Live again, or marked reconnecting or stale.']]]
+];
+const card=([k,n,t,nw])=>`<div class="card k-${k}"><b>${esc(n)}</b><p>${esc(t)}</p>${nw?`<span class="new">New: ${esc(nw)}</span>`:''}</div>`;
+const arrow=l=>`<div class="arr" aria-hidden="true">${l?`<span>${esc(l)}</span>`:''}<i>→</i></div>`;
+document.getElementById('stages').innerHTML=S.map(([t,a,ch])=>`<div class="stage"><div><h3 class="st">${esc(t)}</h3><p class="act">${esc(a)}</p></div><div class="flow">${ch.map(x=>typeof x==='string'?arrow(x):card(x)).join('')}</div></div>`).join('');
+const P=[
+ ['you','Web app','Next.js pages: chat, cards, symbol screen','Your browser','One WebSocket per tab'],
+ ['api','REST routes','HTTP endpoints such as /api/symbols/NVDA and /api/chat','API process','No: request, then answer'],
+ ['api','Services','Modules with the logic: build views, answer chat, history, watchlist','API process','No'],
+ ['api','Cache','An object in memory holding recent answers','API process','No; emptied on restart'],
+ ['api','Alpaca client','Module that makes every HTTP call to Alpaca, batched and budgeted','API process','No'],
+ ['api','Alpaca stream','Module holding a WebSocket client to Alpaca','API process','Yes: one, in market hours while anyone watches'],
+ ['api','Live service','Module tracking who watches what and fanning updates out','API process','No'],
+ ['api','/hubs/market','WebSocket endpoint browsers connect to','API process','Yes: one per browser tab'],
+ ['ext','SQLite','Database file: past daily prices, chats, watchlist','API’s disk','No'],
+ ['ext','Alpaca REST and IEX feed','Alpaca’s data services (IEX exchange on the free plan)','Alpaca','Only through the stream above']
+];
+const col={you:'var(--ink)',api:'var(--slate)',ext:'var(--extb)'};
+document.getElementById('parts').innerHTML=P.map(([k,n,w,r,c])=>`<tr><td><i class="dot" style="background:${col[k]}"></i>${esc(n)}</td><td data-l="What">${esc(w)}</td><td data-l="Runs in">${esc(r)}</td><td data-l="Connected">${esc(c)}</td></tr>`).join('');
+document.getElementById('news').innerHTML=[
+ ['One call for many stocks','Stocks asked for together share one Alpaca call; a watchlist refresh went from 5 calls to 1.'],
+ ['Refresh behind','A value that just expired answers at once while a fresh one loads.'],
+ ['Compressed, with ETags','Responses are gzipped; repeat reads get a short "not modified".'],
+ ['Safer batches','One bad stock no longer fails its batch, and stalled responses time out.'],
+ ['Honest when Alpaca is down','Chat says it couldn’t load a stock instead of showing sample prices; old chats always reload.']
+].map(([t,d])=>`<div><b>${esc(t)}</b>${esc(d)}</div>`).join('');
+const EP=[
+ ['GET /health','Answers { status: ok } so you can check the API is running.','Monitoring, you','Nothing','None'],
+ ['GET /api/symbols/:symbol?range=','A stock\u2019s full view: live price, today\u2019s change, chart bars for the range, key stats, the summary, previous close. Every number has a source and time.','Symbol screen, chat cards on refresh','Cache, then Alpaca REST if missing; past days from SQLite','120 a minute per visitor; ETag'],
+ ['GET /api/symbols/:symbol/bars?range=','Only the chart bars for one range (1D, 1W, 1M, 3M, YTD, 1Y).','The range tabs on a chart','Cache (1D, 1W); SQLite for past days','Same 120-a-minute bucket; ETag'],
+ ['POST /api/chat','Takes your message, finds the stock, writes the reply and card, and saves both. Returns the conversation id.','The chat box','Chat service: stock list, symbols view (cache), saves to SQLite','Message 1 to 2,000 characters'],
+ ['GET /api/conversations/:id','Reloads a saved chat with every message and card as it was shown.','The chat page when you come back','SQLite','Valid id only; never cached'],
+ ['GET /api/watchlists/default','The watchlist: each stock with its price, today\u2019s change and a small sparkline.','The watchlist beside the symbol screen','SQLite for the list; cache for each price','Its own 120-a-minute bucket; ETag'],
+ ['WS /hubs/market','The live connection, one per browser tab. Send subscribe or unsubscribe per stock; receive price, forming-bar and status pushes.','Every card and symbol screen while open','Live service (each trade from the Alpaca stream)','Web app\u2019s origin only; 10 stocks per connection']
+];
+document.getElementById('eps').innerHTML=EP.map(([e,w,u,d,l])=>`<tr><td><code>${esc(e)}</code></td><td data-l="Does">${esc(w)}</td><td data-l="Used by">${esc(u)}</td><td data-l="Data from">${esc(d)}</td><td data-l="Limits">${esc(l)}</td></tr>`).join('');
+const SC=[
+ ['Paid Alpaca data plan','Many users watch different stocks: more than 30 live at once, or 200 calls a minute is not enough','Stream and REST use the full market feed (SIP) with higher limits; volume becomes market-wide','Code: it is a config change (stream URL, feed parameter)'],
+ ['Protect the hub','Before any public launch','Connection limits per client, a 30 s heartbeat, dropping slow clients, a subscribe rate limit','The envelope, the client module, REST as the source of truth'],
+ ['CDN in front','Read traffic grows','Shared market reads are served by the CDN for a few seconds','Routes already send public, s-maxage and ETag headers'],
+ ['Redis','You need a second API process','CacheStore becomes Redis; rate-limit counters, the Alpaca budget and single-flight locks move there too','Services call the same CacheStore interface; keys are already versioned'],
+ ['Stream worker and pub/sub','Same moment as Redis','One worker holds the Alpaca stream and publishes each trade to a Redis channel; every API instance delivers to its own browsers','Browsers keep the same WebSocket and messages'],
+ ['Postgres','More than one server writes, or you need backups and replicas','SQLite swapped for Postgres; migrations ported (time defaults, one index)','Tables, columns and the SQL in services'],
+ ['Auth and a per-user hub','Accounts, private watchlists, orders or agents','Logins (JWT), per-user data and limits, a second authenticated hub for each user\u2019s own events','The public market hub stays anonymous; user_id columns already exist'],
+ ['Background jobs','Heavy views (movers, nightly history backfill)','Jobs build them ahead of time; requests only read','The read endpoints and their shapes']
+];
+document.getElementById('scale').innerHTML=SC.map(([a,b,c,d])=>`<tr><td>${esc(a)}</td><td data-l="When">${esc(b)}</td><td data-l="Changes">${esc(c)}</td><td data-l="Stays">${esc(d)}</td></tr>`).join('');
+const board=document.getElementById('board');
+const g=document.getElementById('paths');
+const bx=id=>{const b=board.getBoundingClientRect(),r=document.getElementById(id).getBoundingClientRect();return{l:r.left-b.left,r:r.right-b.left,t:r.top-b.top,b:r.bottom-b.top,cx:(r.left+r.right)/2-b.left,cy:(r.top+r.bottom)/2-b.top}};
+const pth=(pts,label,lp,dash)=>`<polyline points="${pts.map(p=>p.map(n=>n.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="var(--line)" stroke-width="1.6"${dash?' stroke-dasharray="6 5"':''} marker-end="url(#ah)"/>`+(label?`<text x="${lp[0].toFixed(1)}" y="${lp[1].toFixed(1)}" font-size="12.5" font-family="Inter,sans-serif" fill="var(--muted)" style="paint-order:stroke;stroke:var(--bg);stroke-width:4px">${esc(label)}</text>`:'');
+const draw=()=>{
+  const W=bx('web'),H=bx('hub'),R=bx('routes'),L=bx('live'),Sv=bx('services'),C=bx('cache'),T=bx('stream'),K=bx('client'),Q=bx('sqlite'),I=bx('iex'),X=bx('rest');
+  const o=[];
+  o.push(pth([[R.cx,W.b],[R.cx,R.t-2]],'REST',[R.cx+8,W.b+18]));
+  o.push(pth([[H.cx,H.t],[H.cx,W.b+2]],'push',[H.cx+8,W.b+18]));
+  o.push(pth([[R.cx,R.b],[R.cx,Sv.t-2]],'',0));
+  o.push(pth([[Sv.cx,Sv.b],[Sv.cx,C.t-2]],'',0));
+  o.push(pth([[C.cx,C.b],[C.cx,K.t-2]],'miss',[C.cx+8,(C.b+K.t)/2+4]));
+  o.push(pth([[K.cx,K.b],[K.cx,X.t-2]],'batched',[K.cx+8,(K.b+X.t)/2+4]));
+  o.push(pth([[T.cx,I.t],[T.cx,T.b+2]],'trades',[T.cx+8,(T.b+I.t)/2+4]));
+  o.push(pth([[T.cx,T.t],[T.cx,L.b+2]],'',0));
+  o.push(pth([[H.cx,L.t],[H.cx,H.b+2]],'push each trade',[H.cx+8,(H.b+L.t)/2+4]));
+  const wx=L.l+(L.r-L.l)*0.78;
+  o.push(pth([[wx,L.b],[wx,C.cy],[C.l-2,C.cy]],'write-through',[wx+8,(L.b+C.cy)/2+4]));
+  const mx=(Sv.r+Q.l)/2;
+  o.push(pth([[Sv.r,Sv.cy],[mx,Sv.cy],[mx,Q.cy],[Q.l-2,Q.cy]],'read · save',[mx+6,Sv.cy-8]));
+  o.push(pth([[K.r,K.cy],[Q.cx,K.cy],[Q.cx,Q.b+2]],'missing days, only when asked',[K.r+10,K.cy-8],1));
+  g.innerHTML=o.join('');
+};
+const ro=new ResizeObserver(draw);ro.observe(board);
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(draw);
+}
+</script>
+</body>
+</html>
