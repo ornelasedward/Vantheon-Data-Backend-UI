@@ -7,7 +7,7 @@ import { SymbolCard } from '@/components/symbol-card';
 import { apiGet, apiPost } from '@/lib/api/client';
 import type { AgentReply } from '@/lib/agent';
 import type { Conversation } from '@/lib/conversation';
-import { CHAT_SCROLL_KEY } from '@/lib/symbol-screen';
+import { CHAT_ID, CHAT_SCROLL_KEY } from '@/lib/symbol-screen';
 
 type Message = { role: 'user' | 'agent'; text: string; quote?: AgentReply['quote']; view?: AgentReply['view'] };
 type ChatResponse = AgentReply & { conversationId: string; messageId: string };
@@ -103,7 +103,7 @@ export default function ChatPage() {
   }
 
   return (
-    <main className="mx-auto flex h-dvh max-w-md flex-col">
+    <main id={CHAT_ID} className="mx-auto flex h-dvh max-w-md flex-col">
       <header className="flex items-center gap-2 border-b border-line px-4 py-3 font-semibold">
         <LogoMark className="size-5 text-accent" />
         Market Chat

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LIVE_MAX_POINTS, liveSeries, todayChange } from './symbol-screen';
+import { LIVE_MAX_POINTS, liveSeries, todayChange, trendUp } from './symbol-screen';
 
 describe('todayChange', () => {
   it('is the dollar and percent move from the previous close', () => {
@@ -24,5 +24,18 @@ describe('liveSeries', () => {
     expect(series).toHaveLength(300);
     expect(series[0]).toBe(100);
     expect(series.at(-1)).toBe(399);
+  });
+});
+
+describe('trendUp', () => {
+  it('compares the last close with the previous close when there is one', () => {
+    // Gap up, then a fall that stays above the previous close: still up today.
+    expect(trendUp(353.46, 351.93, 351.17)).toBe(true);
+    expect(trendUp(100, 101, 102)).toBe(false);
+  });
+
+  it('compares the last close with the first point otherwise', () => {
+    expect(trendUp(353.46, 351.93)).toBe(false);
+    expect(trendUp(100, 100)).toBe(true);
   });
 });
