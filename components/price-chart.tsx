@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { apiGet } from '@/lib/api/client';
 import { Range, type Candle } from '@/lib/candles';
+import { mergeBar } from '@/lib/live/live-quote';
 
 const W = 300;
 const H = 100;
@@ -16,7 +17,18 @@ function linePath(bars: Candle[]) {
     .join(' ');
 }
 
-export function PriceChart({ symbol, range: initialRange, bars: initialBars }: { symbol: string; range: Range; bars: Candle[] }) {
+// liveBar: the forming 1D bar from the market hub, merged by t while the 1D range is shown.
+export function PriceChart({
+  symbol,
+  range: initialRange,
+  bars: initialBars,
+  liveBar,
+}: {
+  symbol: string;
+  range: Range;
+  bars: Candle[];
+  liveBar?: Candle;
+}) {
   const [range, setRange] = useState(initialRange);
   const [bars, setBars] = useState(initialBars);
   const [pending, setPending] = useState<Range | null>(null);
@@ -39,7 +51,8 @@ export function PriceChart({ symbol, range: initialRange, bars: initialBars }: {
   }
 
   const selected = pending ?? failed ?? range;
-  const up = bars.at(-1)!.c >= bars[0].o;
+  const shown = range === '1D' && liveBar ? mergeBar(bars, liveBar) : bars;
+  const up = shown.at(-1)!.c >= shown[0].o;
 
   return (
     <div className="mt-2">
@@ -50,7 +63,7 @@ export function PriceChart({ symbol, range: initialRange, bars: initialBars }: {
         aria-label={`${symbol} ${range} price chart`}
         className={`h-24 w-full ${up ? 'text-up' : 'text-down'} ${pending ? 'opacity-40' : ''}`}
       >
-        <path d={linePath(bars)} fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        <path d={linePath(shown)} fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
       </svg>
       {failed && (
         <div className="mt-1 flex items-center gap-2 text-xs text-down">

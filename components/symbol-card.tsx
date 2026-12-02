@@ -1,14 +1,25 @@
+'use client';
+
 import { PriceChart } from '@/components/price-chart';
 import { money } from '@/lib/format';
+import { useLiveQuote } from '@/lib/live/use-live-quote';
 import { formatStat, type SymbolView } from '@/lib/symbol-view';
 
 export function SymbolCard({ view }: { view: SymbolView }) {
-  const { quote } = view;
+  const { quote, liveBar, status, stale } = useLiveQuote(view);
   const up = quote.changePct24h >= 0;
   return (
     <div className="mt-2 rounded-xl border border-line bg-panel p-3">
       <div className="flex items-baseline justify-between">
-        <span className="font-semibold">{quote.symbol}</span>
+        <span className="flex items-center gap-2">
+          <span className="font-semibold">{quote.symbol}</span>
+          {status === 'live' && (
+            <span aria-label="Live" className="flex items-center gap-1 text-xs text-up">
+              <span className="h-1.5 w-1.5 rounded-full bg-up" />
+              Live
+            </span>
+          )}
+        </span>
         <span className="text-xs text-muted">{quote.name}</span>
       </div>
       <div className="mt-1 flex items-baseline gap-2">
@@ -17,7 +28,7 @@ export function SymbolCard({ view }: { view: SymbolView }) {
           {up ? '▲' : '▼'} {Math.abs(quote.changePct24h).toFixed(2)}%
         </span>
       </div>
-      <PriceChart symbol={quote.symbol} range={view.range} bars={view.bars} />
+      <PriceChart symbol={quote.symbol} range={view.range} bars={view.bars} liveBar={liveBar} />
       <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
         {view.stats.map((s) => (
           <div key={s.label}>
@@ -31,8 +42,8 @@ export function SymbolCard({ view }: { view: SymbolView }) {
         <span>
           {quote.source} · {new Date(quote.asOf).toLocaleTimeString()}
         </span>
-        {quote.marketOpen === false && <span>Market closed</span>}
-        {view.stale && <span className="rounded-full border border-down px-2 text-down">Stale</span>}
+        {(status === 'closed' || quote.marketOpen === false) && <span>Market closed</span>}
+        {(stale || status === 'stale') && <span className="rounded-full border border-down px-2 text-down">Stale</span>}
       </div>
     </div>
   );

@@ -48,7 +48,18 @@ describe('loadConfig', () => {
       TRUST_PROXY: 'off',
       CACHE_MAX_ENTRIES: 2000,
       LAST_GOOD_MAX_ENTRIES: 2000,
+      ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex',
+      ALPACA_STREAM_MAX_SYMBOLS: 30,
     });
+  });
+  it('defaults the Alpaca stream to the IEX feed with a 30-symbol cap, and takes overrides', () => {
+    const config = loadConfig(env());
+    expect(config.ALPACA_STREAM_URL).toBe('wss://stream.data.alpaca.markets/v2/iex');
+    expect(config.ALPACA_STREAM_MAX_SYMBOLS).toBe(30);
+    const custom = loadConfig(env({ ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/test', ALPACA_STREAM_MAX_SYMBOLS: '5' }));
+    expect([custom.ALPACA_STREAM_URL, custom.ALPACA_STREAM_MAX_SYMBOLS]).toEqual(['wss://stream.data.alpaca.markets/v2/test', 5]);
+    expect(() => loadConfig(env({ ALPACA_STREAM_URL: 'not a url' }))).toThrow();
+    expect(() => loadConfig(env({ ALPACA_STREAM_MAX_SYMBOLS: '0' }))).toThrow();
   });
   for (const name of ['RATE_LIMIT_SYMBOLS_PER_MINUTE', 'CACHE_MAX_ENTRIES', 'LAST_GOOD_MAX_ENTRIES']) {
     it(`fails fast on ${name}=0 or abc`, () => {

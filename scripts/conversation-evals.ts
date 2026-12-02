@@ -18,6 +18,8 @@ const config = {
   TRUST_PROXY: 'off' as const,
   CACHE_MAX_ENTRIES: 2000,
   LAST_GOOD_MAX_ENTRIES: 2000,
+  ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex',
+  ALPACA_STREAM_MAX_SYMBOLS: 30,
 };
 
 const LONG = 'How is NVDA doing compared with last week? '.repeat(50).slice(0, 2000);

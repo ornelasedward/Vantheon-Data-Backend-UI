@@ -54,13 +54,14 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
 
   const bars = (symbol: string, range: Range) =>
     read(symbol, keys.bars(symbol, range), () => barsTtl(range), () => provider.getBars(symbol, range));
+  const snapshot = (symbol: string) => read(symbol, keys.snapshot(symbol), snapshotTtl, () => provider.getSnapshot(symbol));
 
   return {
     // One cached read per upstream call; a refresh inside the bars TTL costs one snapshot call.
     async getView(symbol: string, range: Range): Promise<SymbolView> {
       const rangeBars = bars(symbol, range);
       const [snap, chart, year] = await Promise.all([
-        read(symbol, keys.snapshot(symbol), snapshotTtl, () => provider.getSnapshot(symbol)),
+        snapshot(symbol),
         rangeBars,
         range === '1Y' ? rangeBars : bars(symbol, '1Y'),
       ]);
@@ -70,6 +71,29 @@ export function createSymbolsService(provider: MarketProvider, store: CacheStore
       // Bars have no stale flag; last-good bars are served as-is.
       const { value } = await bars(symbol, range);
       return value;
+    },
+    // The live layer (services/live.ts) reads and writes the same snapshot entry, so REST and the stream agree.
+    getSnapshot: snapshot,
+    // A fresh provider read stored over the cached snapshot; used after the stream reconnects.
+    async refreshSnapshot(symbol: string): Promise<Snapshot | null> {
+      const snap = await provider.getSnapshot(symbol);
+      if (snap) await store.set(keys.snapshot(symbol), snap, snapshotTtl(snap));
+      return snap;
+    },
+    // Write-through of one streamed trade into the cached snapshot; null (nothing written) when no
+    // snapshot is cached, so the next REST read loads one. Kept fresh for SNAPSHOT_TTL while trades flow.
+    async applyTrade(symbol: string, t: { price: number; size: number; at: string }, prevClose: number): Promise<Snapshot | null> {
+      const key = keys.snapshot(symbol);
+      const snap = await store.get<Snapshot>(key);
+      if (!snap) return null;
+      const next: Snapshot = {
+        quote: { ...snap.quote, price: t.price, changePct24h: (t.price / prevClose - 1) * 100, asOf: t.at, marketOpen: true },
+        dayHigh: Math.max(snap.dayHigh, t.price),
+        dayLow: Math.min(snap.dayLow, t.price),
+        dayVolume: snap.dayVolume + t.size,
+      };
+      await store.set(key, next, SNAPSHOT_TTL);
+      return next;
     },
   };
 }
