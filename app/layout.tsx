@@ -5,7 +5,8 @@ import './globals.css';
 
 export const metadata: Metadata = { title: 'Market Chat' };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+// sheet: the symbol screen opened from the chat (app/@sheet), drawn over the chat page.
+export default function RootLayout({ children, sheet }: { children: React.ReactNode; sheet: React.ReactNode }) {
   return (
     // The head script sets data-intro on <html> before hydration.
     <html lang="en" suppressHydrationWarning>
@@ -15,6 +16,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-dvh antialiased">
         <LaunchIntro />
         {children}
+        {sheet}
       </body>
     </html>
   );
