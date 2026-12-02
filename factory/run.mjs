@@ -3,7 +3,7 @@
 // by starting each role as a headless agent CLI (Claude Code or Codex), as set in
 // factory/factory.config.json. Zero dependencies. Run `node factory/run.mjs help`.
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, openSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, cpSync, openSync, rmSync } from 'node:fs';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -77,12 +77,21 @@ function roleSpec(cfg, role) {
   return { provider: r.provider, command: p.command || r.provider, model, extraArgs: p.args || [] };
 }
 
+// Settings a person may set on purpose to choose how the CLI signs in or which cloud it uses.
+const KEEP_ENV = /^CLAUDE_CODE_(OAUTH_TOKEN|USE_BEDROCK|USE_VERTEX|USE_FOUNDRY|SKIP_\w+_AUTH)$/;
+
 function agentEnv() {
   const env = { ...process.env };
-  // Started from inside another agent session (a T3 Code or Claude/Codex thread): drop the
-  // markers that make the child think it is nested or sandboxed.
+  const keep = new Set((existsSync(configPath) && JSON.parse(readFileSync(configPath, 'utf8')).keepEnv) || []);
+  // Started from inside another agent session (Claude Desktop, the Agent SDK, T3 Code, a Codex
+  // thread), the parent leaves dozens of variables that make a child CLI think it is that
+  // session's child: a host proxy URL, a messaging socket, host-managed auth refresh, MCP batching.
+  // Each agent here must be a plain top-level CLI using its own sign-in, so drop them all.
+  const hosted = 'CLAUDECODE' in env || 'CLAUDE_CODE_ENTRYPOINT' in env || 'CLAUDE_AGENT_SDK_VERSION' in env;
   for (const k of Object.keys(env)) {
-    if (k === 'CLAUDECODE' || /^CLAUDE_CODE_(ENTRYPOINT|SSE_PORT|SESSION)/.test(k) || /^CODEX_(SANDBOX|THREAD)/.test(k)) delete env[k];
+    if (keep.has(k) || KEEP_ENV.test(k)) continue;
+    if (/^CLAUDE/.test(k) || /^MCP_/.test(k) || /^CODEX_(SANDBOX|THREAD)/.test(k)) delete env[k];
+    else if (hosted && k === 'ANTHROPIC_BASE_URL') delete env[k]; // the host's proxy; list it in keepEnv to use a real gateway
   }
   return env;
 }
@@ -132,17 +141,57 @@ function runAgent(cfg, job, role, context, logName) {
   writeFileSync(logPath, `$ ${spec.command} ${args.join(' ')}\n(${now()}, model ${spec.model || 'default'})\n\n`);
   const timeoutMs = (cfg.timeoutMinutes || 30) * 60_000;
   return new Promise((done) => {
+    // POSIX: the agent leads its own process group, so a timeout or cleanup reaches the dev
+    // servers and browsers it started, not just the CLI.
     const child = spawn(spec.command, isWin ? args.map(quote) : args, {
-      cwd: job.worktree, env: agentEnv(), stdio: ['pipe', out, out], shell: isWin, windowsHide: true,
+      cwd: job.worktree, env: agentEnv(), stdio: ['pipe', out, out], shell: isWin, windowsHide: true, detached: !isWin,
     });
     const timer = setTimeout(() => {
       writeFileSync(logPath, `\n[factory] timed out after ${cfg.timeoutMinutes || 30} min\n`, { flag: 'a' });
-      if (isWin) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F']); else child.kill('SIGTERM');
+      killTree(child.pid);
     }, timeoutMs);
-    child.on('error', (e) => { clearTimeout(timer); writeFileSync(logPath, `\n[factory] could not start: ${e.message}\n`, { flag: 'a' }); done({ code: -1 }); });
-    child.on('exit', (code) => { clearTimeout(timer); done({ code }); });
+    const finish = (code) => {
+      clearTimeout(timer);
+      // Agents often leave a dev server running in the background; free this role's ports so
+      // the next round (or another reviewer) doesn't find them taken.
+      if (!isWin) killGroup(child.pid, 'SIGTERM');
+      freePorts(rolePorts(role, base));
+      done({ code });
+    };
+    child.on('error', (e) => { writeFileSync(logPath, `\n[factory] could not start: ${e.message}\n`, { flag: 'a' }); finish(-1); });
+    child.on('exit', (code) => finish(code));
     child.stdin.end(prompt);
   });
+}
+
+function killGroup(pid, sig) { try { process.kill(-pid, sig); } catch { /* group already gone */ } }
+
+function killTree(pid) {
+  if (isWin) { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }); return; }
+  killGroup(pid, 'SIGTERM');
+  setTimeout(() => killGroup(pid, 'SIGKILL'), 10_000).unref();
+}
+
+// Each role owns its ports, so cleaning up after one never touches another running in parallel.
+function rolePorts(role, base) {
+  const slot = { builder: [0, 4], 'review-ux': [5, 5], 'review-ui': [6, 6], 'review-code': [7, 7], 'review-risk': [8, 8] }[role];
+  return slot ? [base + slot[0], base + slot[1]] : null;
+}
+
+function freePorts(range) {
+  if (!range) return;
+  const [lo, hi] = range;
+  try {
+    if (isWin) {
+      execFileSync('powershell', ['-NoProfile', '-Command',
+        `Get-NetTCPConnection -State Listen -LocalPort (${lo}..${hi}) -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }`],
+        { stdio: 'ignore', windowsHide: true, timeout: 20_000 });
+    } else {
+      const pids = execFileSync('lsof', ['-ti', `tcp:${lo}-${hi}`, '-sTCP:LISTEN'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 })
+        .split(/\s+/).filter(Boolean);
+      for (const p of pids) { try { process.kill(Number(p), 'SIGTERM'); } catch { /* gone */ } }
+    }
+  } catch { /* nothing listening, or the tool is missing */ }
 }
 
 // ---------- stages ----------
@@ -156,6 +205,10 @@ function setupWorktree(cfg, job) {
       if (!r2.ok) return `git worktree add failed: ${r.out.split('\n')[0]}`;
     }
   }
+  // The factory folder may hold uncommitted intake output (FACTORY.md, config, backlog). Give the
+  // worktree the current copy so an agent that reads it there never sees the template. It is
+  // never committed from the worktree (see commitBuild).
+  cpSync(factoryDir, join(wt, 'factory'), { recursive: true, force: true, filter: (src) => !resolve(src).startsWith(resolve(jobsDir)) });
   for (const f of cfg.copyFiles || []) {
     const src = join(repo, f);
     if (existsSync(src) && !existsSync(join(wt, f))) { mkdirSync(dirname(join(wt, f)), { recursive: true }); copyFileSync(src, join(wt, f)); }
@@ -174,6 +227,7 @@ function commitBuild(cfg, job) {
   const wt = job.worktree;
   tryGit(['add', '-A'], wt);
   for (const f of cfg.copyFiles || []) tryGit(['reset', '-q', '--', f], wt);
+  tryGit(['reset', '-q', '--', 'factory'], wt); // the factory's own files never ride along with a feature
   // Tools drop new files nobody asked for (next dev writes AGENTS.md, for one): never commit
   // these when they are new. Edits to a tracked copy still go in.
   const added = (tryGit(['diff', '--cached', '--name-only', '--diff-filter=A'], wt).out || '').split('\n');
@@ -364,6 +418,18 @@ function doctor() {
     check(`${p} installed`, () => run(`${cmd} --version`));
     if (p === 'claude') check('claude signed in', () => { const s = JSON.parse(run(`${cmd} auth status`)); if (!s.loggedIn) throw new Error('run: claude auth login'); return s.authMethod; });
     if (p === 'codex') check('codex signed in', () => { const s = run(`${cmd} login status 2>&1`); if (!/logged in/i.test(s)) throw new Error('run: codex login'); return s; });
+    // "Signed in" only reads stored state; an expired token still says yes. Make one tiny real call.
+    const probe = p === 'claude' ? `${cmd} -p --model haiku --output-format text` : p === 'codex' ? `${cmd} exec --skip-git-repo-check -` : null;
+    if (probe) check(`${p} answers a real call`, () => {
+      try {
+        execFileSync(probe, { shell: true, input: 'Reply with the single word ok.', encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: agentEnv(), cwd: repo, timeout: 120_000 });
+        return 'yes';
+      } catch (e) {
+        const msg = String(e.stdout || '') + String(e.stderr || '') + String(e.message || '');
+        const hint = p === 'claude' ? 'claude auth login' : 'codex logout && codex login';
+        throw new Error(/auth|expired|401|unauthori|log ?in/i.test(msg) ? `sign-in expired: run ${hint}` : msg.trim().split('\n').slice(-1)[0] || 'no answer');
+      }
+    });
   }
   for (const [role, r] of Object.entries(cfg.roles)) console.log(`      ${role.padEnd(12)} ${roleSpec(cfg, role).provider} ${roleSpec(cfg, role).model || '(default model)'}`);
   console.log(ok ? '\nReady.' : '\nFix the FAIL lines first.');
