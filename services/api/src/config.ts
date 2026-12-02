@@ -9,6 +9,11 @@ export const Config = z.object({
   // Alpaca market data keys; without both the API serves fixtures.
   ALPACA_API_KEY_ID: z.string().optional(),
   ALPACA_API_SECRET_KEY: z.string().optional(),
+  // Alpaca market-data stream (one socket per process). The test feed (path /v2/test, symbol FAKEPACA)
+  // runs at any hour: the market-hours gate is off for it and its source is alpaca-test.
+  ALPACA_STREAM_URL: z.url().default('wss://stream.data.alpaca.markets/v2/iex'),
+  // Symbols streamed at once (Alpaca free plan: 30); watchers past it fall back to polling.
+  ALPACA_STREAM_MAX_SYMBOLS: z.coerce.number().int().positive().default(30),
   // SQLite file; ':memory:' in tests. Relative paths resolve from the repo root.
   DATABASE_PATH: z.string().default('services/api/data/market-chat.db'),
   // Requests per client IP per minute across /api/symbols/* (one named policy, see rate-limit.ts).

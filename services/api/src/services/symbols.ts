@@ -65,7 +65,6 @@ export function createSymbolsService(
 
   const bars = (symbol: string, range: Range) =>
     read(symbol, keys.bars(symbol, range), () => barsTtl(range), () => provider.getBars(symbol, range));
-
   const snapshot = (symbol: string) => read(symbol, keys.snapshot(symbol), snapshotTtl, () => provider.getSnapshot(symbol));
 
   const stored = (symbol: string) => (daily && provider.dailyHistory?.has(symbol) ? daily : null);
@@ -123,6 +122,33 @@ export function createSymbolsService(
       }
       const { value } = await bars(symbol, range);
       return value;
+    },
+    // The live layer (services/live.ts) reads and writes the same snapshot entry, so REST and the stream agree.
+    getSnapshot: snapshot,
+    // A fresh provider read stored over the cached snapshot; used after the stream reconnects.
+    async refreshSnapshot(symbol: string): Promise<Snapshot | null> {
+      const snap = await provider.getSnapshot(symbol);
+      if (snap) await store.set(keys.snapshot(symbol), snap, snapshotTtl(snap));
+      return snap;
+    },
+    // Write-through of one streamed trade into the cached snapshot; null (nothing written) when no
+    // snapshot is cached, so the next REST read loads one. Kept fresh for SNAPSHOT_TTL while trades flow.
+    async applyTrade(symbol: string, t: { price: number; size: number; at: string }, prevClose: number): Promise<Snapshot | null> {
+      const key = keys.snapshot(symbol);
+      const snap = await store.get<Snapshot>(key);
+      if (!snap) return null;
+      // Keep prevClose and extend today's forming daily bar, so YTD/1Y charts end at the live price too.
+      const today = snap.todayBar;
+      const next: Snapshot = {
+        ...snap,
+        todayBar: today ? { ...today, h: Math.max(today.h, t.price), l: Math.min(today.l, t.price), c: t.price, v: (today.v ?? 0) + t.size } : today,
+        quote: { ...snap.quote, price: t.price, changePct24h: (t.price / prevClose - 1) * 100, asOf: t.at, marketOpen: true },
+        dayHigh: Math.max(snap.dayHigh, t.price),
+        dayLow: Math.min(snap.dayLow, t.price),
+        dayVolume: snap.dayVolume + t.size,
+      };
+      await store.set(key, next, SNAPSHOT_TTL);
+      return next;
     },
   };
 }
