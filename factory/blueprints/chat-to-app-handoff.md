@@ -43,7 +43,7 @@ backend posts a message to `conversationId`.
 
 ## Variant: mini-app inside a messaging app
 
-When the chat lives in a messaging app (for example an iMessage app extension)
+When the chat lives in a messaging app (an iMessage, WhatsApp or Telegram mini-app)
 the "app" is a web page in a native WebView, and the page talks to the native
 host through a JS bridge, typically
 `window.webkit.messageHandlers.<name>.postMessage(msg)`.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Factory</title>
+<title>Software Factory</title>
 <style>
   :root { --bg:#0e1116; --panel:#161b22; --line:#2a313c; --text:#e6edf3; --muted:#8b949e;
           --pass:#3fb950; --changes:#d29922; --human:#f85149; --run:#58a6ff; --merged:#a371f7; }
@@ -50,7 +50,7 @@
 </head>
 <body>
 <header>
-  <h1>Factory</h1><span class="meta" id="meta">loading…</span>
+  <h1>Software Factory</h1><span class="meta" id="meta">loading…</span>
   <div class="counts" id="counts"></div>
 </header>
 <main>
@@ -126,7 +126,7 @@ function renderDetail() {
 
 function render() {
   const list = document.getElementById('jobs');
-  list.innerHTML = jobs.length ? jobs.map(card).join('') : '<div class="empty">No jobs yet. Run <code>/factory &lt;feature&gt;</code>.</div>';
+  list.innerHTML = jobs.length ? jobs.map(card).join('') : '<div class="empty">No jobs yet. Run <code>node factory/run.mjs next</code> or ask a thread for <code>factory next</code>.</div>';
   list.querySelectorAll('.job').forEach((n) => n.onclick = () => { selected = n.dataset.id; openFile = null; render(); renderDetail(); });
   const c = (f) => jobs.filter(f).length;
   document.getElementById('counts').innerHTML =
