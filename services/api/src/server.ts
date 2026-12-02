@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from '@fastify/cors';
@@ -8,7 +9,7 @@ import { MemoryCacheStore, type CacheStore } from './cache/store';
 import { loadConfig, type Config } from './config';
 import { openDatabase, resolveDatabasePath } from './db/client';
 import { checkSchema, migrate } from './db/migrate';
-import { registerErrorHandler } from './errors';
+import { clientErrorHandler, frameworkErrors, registerErrorHandler } from './errors';
 import { createAlpacaProvider } from './providers/alpaca';
 import { fixtureProvider, type MarketProvider } from './providers/fixture';
 import { createRouterProvider } from './providers/router';
@@ -36,12 +37,25 @@ function pickProvider(app: FastifyInstance, config: Config, now: () => Date): Ma
 }
 
 export async function buildApp(
-  deps: { provider?: MarketProvider; store?: CacheStore; config?: Config; now?: () => Date; db?: DatabaseSync } = {},
+  deps: {
+    provider?: MarketProvider;
+    store?: CacheStore;
+    config?: Config;
+    now?: () => Date;
+    db?: DatabaseSync;
+    // Tests: receives the log lines (info and up) as JSON strings.
+    logStream?: { write(line: string): void };
+  } = {},
 ) {
   const config = deps.config ?? loadConfig();
   const now = deps.now ?? (() => new Date());
-  // Vitest sets NODE_ENV=test; keep test output readable.
-  const app = Fastify({ logger: { level: process.env.NODE_ENV === 'test' ? 'silent' : 'info' } });
+  // Vitest sets NODE_ENV=test; keep test output readable unless a test captures the logs.
+  const logger = deps.logStream
+    ? { level: 'info', stream: deps.logStream }
+    : { level: process.env.NODE_ENV === 'test' ? 'silent' : 'info' };
+  // Request ids are uuids (the 500 traceId), unique across restarts; frameworkErrors and
+  // clientErrorHandler keep bad URLs and malformed HTTP in the { code, message } shape.
+  const app = Fastify({ logger, genReqId: () => randomUUID(), frameworkErrors, clientErrorHandler });
 
   // Migrations (dev only; deployed environments hand-run them) and the table check run before any
   // route is registered: a failure rejects buildApp, so the process exits 1.
@@ -76,6 +90,7 @@ export async function buildApp(
     prefix: '/api/symbols',
     service: symbols,
     rateLimitPerMinute: config.RATE_LIMIT_SYMBOLS_PER_MINUTE,
+    trustProxy: config.TRUST_PROXY,
   });
   const conversations = createConversationsService(db, now);
   await app.register(chatRoutes, { prefix: '/api/chat', service: createChatService(symbols), conversations });
