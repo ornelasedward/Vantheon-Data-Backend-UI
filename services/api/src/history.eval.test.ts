@@ -69,7 +69,7 @@ async function start(iso: string, deps: { db?: DatabaseSync; databasePath?: stri
   };
   const provider = createRouterProvider(createAlpacaProvider({ keyId: 'k', secretKey: 's', fetch, now }));
   const app = await buildApp({
-    config: { ...config, ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex', ALPACA_STREAM_MAX_SYMBOLS: 30, DATABASE_PATH: deps.databasePath ?? ':memory:' },
+    config: { ...config, ALPACA_TRADING_URL: 'https://paper-api.alpaca.markets', ALPACA_STREAM_URL: 'wss://stream.data.alpaca.markets/v2/iex', ALPACA_STREAM_MAX_SYMBOLS: 30, DATABASE_PATH: deps.databasePath ?? ':memory:' },
     provider,
     store: new MemoryCacheStore(() => c.t),
     now,
