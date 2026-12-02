@@ -20,6 +20,16 @@ describe('MemoryCacheStore', () => {
     now = 5_000;
     expect(await store.get('k')).toBeUndefined();
   });
+  it('evicts the least recently used entry past maxEntries', async () => {
+    const store = new MemoryCacheStore(() => 0, { maxEntries: 2 });
+    await store.set('a', 1, 60);
+    await store.set('b', 2, 60);
+    await store.get('a');
+    await store.set('c', 3, 60);
+    expect(await store.get('b')).toBeUndefined();
+    expect(await store.get('a')).toBe(1);
+    expect(await store.get('c')).toBe(3);
+  });
 });
 
 describe('cached', () => {
@@ -73,5 +83,18 @@ describe('cached', () => {
     };
     expect(await cached(store, 'k', 5, fail)).toEqual({ value: 'good', stale: true });
     await expect(cached(store, 'other', 5, fail)).rejects.toThrow('down');
+  });
+
+  it('caps the last-good map: the least recently used key loses its stale fallback', async () => {
+    let now = 0;
+    const store = new MemoryCacheStore(() => now, { lastGoodMaxEntries: 2 });
+    expect(store.lastGoodMaxEntries).toBe(2);
+    for (const k of ['a', 'b', 'c']) await cached(store, k, 5, counter(k));
+    now = 5_000;
+    const fail = async () => {
+      throw new Error('down');
+    };
+    await expect(cached(store, 'a', 5, fail)).rejects.toThrow('down');
+    expect(await cached(store, 'c', 5, fail)).toEqual({ value: 'c', stale: true });
   });
 });
