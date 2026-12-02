@@ -1,5 +1,5 @@
 import { PriceChart } from '@/components/price-chart';
-import { money } from '@/components/quote-card';
+import { money } from '@/lib/format';
 import { formatStat, type SymbolView } from '@/lib/symbol-view';
 
 export function SymbolCard({ view }: { view: SymbolView }) {

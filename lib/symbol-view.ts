@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Candle, getCandles, Range } from './candles';
 import { getQuote, Quote } from './market';
-import { money } from '@/components/quote-card';
+import { money } from './format';
 
 export const Stat = z.object({ label: z.string(), value: z.union([z.number(), z.string()]), unit: z.string().optional() });
 export type Stat = z.infer<typeof Stat>;

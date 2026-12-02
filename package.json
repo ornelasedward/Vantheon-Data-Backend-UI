@@ -3,13 +3,17 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:api": "tsx watch services/api/src/server.ts",
+    "dev:stack": "node scripts/dev-stack.mjs",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
     "@tailwindcss/postcss": "^4.3.5",
+    "fastify": "^5.12.8",
     "next": "^16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -19,6 +23,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
