@@ -1,6 +1,6 @@
 import type { Quote } from '@/lib/market';
 
-const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+export const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 export function QuoteCard({ quote }: { quote: Quote }) {
   const up = quote.changePct24h >= 0;

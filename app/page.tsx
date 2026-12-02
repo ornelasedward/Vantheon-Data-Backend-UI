@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import { QuoteCard } from '@/components/quote-card';
+import { SymbolCard } from '@/components/symbol-card';
 import type { AgentReply } from '@/lib/agent';
 
-type Message = { role: 'user' | 'agent'; text: string; quote?: AgentReply['quote'] };
+type Message = { role: 'user' | 'agent'; text: string; quote?: AgentReply['quote']; view?: AgentReply['view'] };
 
 export default function ChatPage() {
   const [messages, setMessages] = useState<Message[]>([
@@ -43,7 +44,7 @@ export default function ChatPage() {
           <li key={i} className={m.role === 'user' ? 'flex justify-end' : ''}>
             <div className={`max-w-[85%] rounded-2xl px-3 py-2 ${m.role === 'user' ? 'bg-accent text-white' : 'bg-panel'}`}>
               {m.text}
-              {m.quote && <QuoteCard quote={m.quote} />}
+              {m.view ? <SymbolCard view={m.view} /> : m.quote && <QuoteCard quote={m.quote} />}
             </div>
           </li>
         ))}
