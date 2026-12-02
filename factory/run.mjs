@@ -1,0 +1,426 @@
+#!/usr/bin/env node
+// Factory runner. Drives one job through plan → build → review (parallel) → gate → merge
+// by starting each role as a headless agent CLI (Claude Code or Codex), as set in
+// factory/factory.config.json. Zero dependencies. Run `node factory/run.mjs help`.
+import { spawn, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, copyFileSync, openSync, rmSync } from 'node:fs';
+import { join, resolve, dirname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const factoryDir = dirname(fileURLToPath(import.meta.url));
+const repo = resolve(factoryDir, '..');
+const jobsDir = join(factoryDir, 'jobs');
+const rolesDir = join(factoryDir, 'roles');
+const configPath = join(factoryDir, 'factory.config.json');
+const isWin = process.platform === 'win32';
+const fwd = (p) => p.replace(/\\/g, '/');
+const REVIEWERS = ['review-code', 'review-risk', 'review-ux', 'review-ui'];
+const REVIEW_FILE = { 'review-code': 'code', 'review-risk': 'risk', 'review-ux': 'ux', 'review-ui': 'ui' };
+
+// ---------- small helpers ----------
+const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+const hhmm = () => new Date().toTimeString().slice(0, 5);
+const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
+const firstLine = (t) => (t.split(/\r?\n/).find((l) => l.trim()) || '').trim();
+const die = (msg) => { console.error(msg); process.exit(1); };
+const git = (args, cwd = repo) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const tryGit = (args, cwd) => { try { return { ok: true, out: git(args, cwd) }; } catch (e) { return { ok: false, out: String(e.stderr || e.message) }; } };
+
+function config() {
+  if (!existsSync(configPath)) die(`Missing ${configPath}. Reinstall the kit.`);
+  return JSON.parse(readFileSync(configPath, 'utf8'));
+}
+function saveConfig(c) { writeFileSync(configPath, JSON.stringify(c, null, 2) + '\n'); }
+
+function baseBranch(cfg) {
+  if (cfg.baseBranch) return cfg.baseBranch;
+  const m = read(join(factoryDir, 'FACTORY.md')).match(/^Base branch:\s*(\S+)/m);
+  return m ? m[1] : git(['branch', '--show-current']);
+}
+
+function requireReady() {
+  const f = read(join(factoryDir, 'FACTORY.md'));
+  if (!f || /^STATUS:\s*TEMPLATE/m.test(f)) die('factory/FACTORY.md is still the template. Run the factory-intake skill first.');
+}
+
+const jobDir = (id) => join(jobsDir, id);
+const loadJob = (id) => {
+  const p = join(jobDir(id), 'job.json');
+  if (!existsSync(p)) die(`No job ${id}.`);
+  return JSON.parse(readFileSync(p, 'utf8'));
+};
+function saveJob(job, line) {
+  if (line) {
+    job.log = [...(job.log || []), `${hhmm()} ${line}`].slice(-30);
+    console.log(`${job.id}: ${line}`);
+  }
+  job.updated = now();
+  writeFileSync(join(jobDir(job.id), 'job.json'), JSON.stringify(job, null, 2) + '\n');
+}
+
+function resolveJobId(arg) {
+  if (!arg) die('Give a job id (see `status`).');
+  if (existsSync(jobDir(arg))) return arg;
+  const hit = existsSync(jobsDir) && readdirSync(jobsDir).find((d) => d.startsWith(arg + '-') || d === arg);
+  if (!hit) die(`No job matching ${arg}.`);
+  return hit;
+}
+
+// ---------- agents ----------
+function roleSpec(cfg, role) {
+  const r = cfg.roles[role];
+  if (!r) die(`Role ${role} missing from factory.config.json.`);
+  const p = cfg.providers[r.provider];
+  if (!p) die(`Provider ${r.provider} (role ${role}) missing from factory.config.json.`);
+  const model = r.model || (p.models || {})[r.tier] || null;
+  return { provider: r.provider, command: p.command || r.provider, model, extraArgs: p.args || [] };
+}
+
+function agentEnv() {
+  const env = { ...process.env };
+  // Started from inside another agent session (a T3 Code or Claude/Codex thread): drop the
+  // markers that make the child think it is nested or sandboxed.
+  for (const k of Object.keys(env)) {
+    if (k === 'CLAUDECODE' || /^CLAUDE_CODE_(ENTRYPOINT|SSE_PORT|SESSION)/.test(k) || /^CODEX_(SANDBOX|THREAD)/.test(k)) delete env[k];
+  }
+  return env;
+}
+
+const quote = (a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : `"${a}"`);
+
+function agentArgs(spec, job) {
+  const dir = jobDir(job.id);
+  if (spec.provider === 'claude') {
+    const a = ['-p', '--permission-mode', 'auto', '--add-dir', dir, '--add-dir', repo, '--output-format', 'text'];
+    if (spec.model) a.push('--model', spec.model);
+    return [...a, ...spec.extraArgs];
+  }
+  if (spec.provider === 'codex') {
+    const a = ['exec', '-C', job.worktree, '-s', 'workspace-write', '--add-dir', dir,
+      '-c', 'sandbox_workspace_write.network_access=true', '-c', 'approval_policy="never"', '--skip-git-repo-check'];
+    if (spec.model) a.push('-m', spec.model);
+    return [...a, ...spec.extraArgs, '-'];
+  }
+  die(`Unknown provider ${spec.provider}. Use "claude" or "codex", or add it to run.mjs.`);
+}
+
+function runAgent(cfg, job, role, context, logName) {
+  const spec = roleSpec(cfg, role);
+  const roleText = read(join(rolesDir, `${role}.md`));
+  if (!roleText) die(`Missing role file factory/roles/${role}.md`);
+  const n = Number(job.id.slice(0, 3));
+  const base = 4100 + 10 * (n % 500);
+  const lines = [
+    `Job folder: ${fwd(jobDir(job.id))}`,
+    `Worktree (your working directory): ${job.worktree}`,
+    `Branch: ${job.branch}`,
+    `Base branch: ${job.base}`,
+    `Factory folder (FACTORY.md, blueprints): ${fwd(factoryDir)}`,
+    `Profile: ${job.profile}`,
+    `Ports: ${base}-${base + 9} (builder ${base}, review-ux ${base + 5}, review-ui ${base + 6})`,
+    ...context,
+  ];
+  const prompt = `${roleText.trim()}\n\n---\n\n# This run\n\n${lines.map((l) => `- ${l}`).join('\n')}\n\n` +
+    'Work only as this role. Write your output file(s) with your file tools, then reply with one short line saying what you wrote.\n';
+  mkdirSync(join(jobDir(job.id), 'logs'), { recursive: true });
+  const logPath = join(jobDir(job.id), 'logs', `${logName}.log`);
+  const args = agentArgs(spec, job);
+  const out = openSync(logPath, 'w');
+  writeFileSync(logPath, `$ ${spec.command} ${args.join(' ')}\n(${now()}, model ${spec.model || 'default'})\n\n`);
+  const timeoutMs = (cfg.timeoutMinutes || 30) * 60_000;
+  return new Promise((done) => {
+    const child = spawn(spec.command, isWin ? args.map(quote) : args, {
+      cwd: job.worktree, env: agentEnv(), stdio: ['pipe', out, out], shell: isWin, windowsHide: true,
+    });
+    const timer = setTimeout(() => {
+      writeFileSync(logPath, `\n[factory] timed out after ${cfg.timeoutMinutes || 30} min\n`, { flag: 'a' });
+      if (isWin) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F']); else child.kill('SIGTERM');
+    }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); writeFileSync(logPath, `\n[factory] could not start: ${e.message}\n`, { flag: 'a' }); done({ code: -1 }); });
+    child.on('exit', (code) => { clearTimeout(timer); done({ code }); });
+    child.stdin.end(prompt);
+  });
+}
+
+// ---------- stages ----------
+function setupWorktree(cfg, job) {
+  const wt = job.worktree;
+  if (!existsSync(wt)) {
+    mkdirSync(dirname(wt), { recursive: true });
+    const r = tryGit(['worktree', 'add', '-b', job.branch, wt, job.base]);
+    if (!r.ok) {
+      const r2 = tryGit(['worktree', 'add', wt, job.branch]); // branch survived an earlier run
+      if (!r2.ok) return `git worktree add failed: ${r.out.split('\n')[0]}`;
+    }
+  }
+  for (const f of cfg.copyFiles || []) {
+    const src = join(repo, f);
+    if (existsSync(src) && !existsSync(join(wt, f))) { mkdirSync(dirname(join(wt, f)), { recursive: true }); copyFileSync(src, join(wt, f)); }
+  }
+  for (const cmd of cfg.setup || []) {
+    try {
+      execFileSync(cmd, { cwd: wt, shell: true, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 15 * 60_000 });
+    } catch (e) {
+      return `setup "${cmd}" failed: ${String(e.stderr || e.message).trim().split('\n').slice(-3).join(' | ')}`;
+    }
+  }
+  return null;
+}
+
+function commitBuild(cfg, job) {
+  const wt = job.worktree;
+  tryGit(['add', '-A'], wt);
+  for (const f of cfg.copyFiles || []) tryGit(['reset', '-q', '--', f], wt);
+  if (!tryGit(['diff', '--cached', '--quiet'], wt).ok) {
+    const title = (read(join(jobDir(job.id), 'build.md')).match(/^#\s*Build:\s*(.+)$/m) || [])[1] || job.request.slice(0, 60);
+    const r = tryGit(['commit', '-q', '-m', `factory(${job.id}): ${title.trim()} (round ${job.round + 1})`], wt);
+    if (!r.ok) return `commit failed: ${r.out.split('\n')[0]}`;
+  }
+  return null;
+}
+
+function needsHuman(job, why) {
+  job.stage = 'needs-human';
+  job.why = why;
+  saveJob(job, `needs human: ${why}`);
+  console.log(`\n${job.id} needs you. Worktree: ${job.worktree}\n` +
+    `  node factory/run.mjs approve ${job.id}\n  node factory/run.mjs rework ${job.id} "<what to change>"`);
+}
+
+const maxResumes = (job) => (job.profile === 'full' ? 2 : 1);
+
+async function drive(id) {
+  const cfg = config();
+  let job = loadJob(id);
+  const dir = jobDir(id);
+  job.pid = process.pid;
+  saveJob(job);
+
+  while (true) {
+    if (job.stage === 'setup') {
+      saveJob(job, 'creating worktree');
+      const err = setupWorktree(cfg, job);
+      if (err) return needsHuman(job, err);
+      job.stage = 'plan'; saveJob(job, 'worktree ready');
+    } else if (job.stage === 'plan') {
+      saveJob(job, `planning (${roleSpec(cfg, 'planner').provider})`);
+      await runAgent(cfg, job, 'planner', [], 'planner');
+      const head = firstLine(read(join(dir, 'plan.md')));
+      if (head === 'PLAN: QUESTION') return needsHuman(job, 'the planner has a question (see plan.md)');
+      if (head !== 'PLAN: READY') return needsHuman(job, 'planner wrote no valid plan.md (see logs/planner.log)');
+      job.stage = 'build'; saveJob(job, 'plan ready');
+    } else if (job.stage === 'build') {
+      const n = job.round + 1;
+      const ctx = [`Build round: ${n}`];
+      if (job.rework) ctx.push(`Rework: read ${job.rework} first, then build.md and every round folder.`);
+      else if (job.round > 0) ctx.push(`Fix every finding in the VERDICT: CHANGES files in round-${job.round}/, then rewrite build.md for round ${n}.`);
+      saveJob(job, `building round ${n} (${roleSpec(cfg, 'builder').provider})`);
+      await runAgent(cfg, job, 'builder', ctx, `builder-r${n}`);
+      const cerr = commitBuild(cfg, job);
+      if (cerr) return needsHuman(job, cerr);
+      const head = firstLine(read(join(dir, 'build.md')));
+      if (head === 'STATUS: BLOCKED') return needsHuman(job, 'builder is blocked (see build.md)');
+      if (head !== 'STATUS: READY') return needsHuman(job, `builder wrote no valid build.md (see logs/builder-r${n}.log)`);
+      job.round = n; job.rework = null; job.stage = 'review';
+      saveJob(job, `build round ${n} READY`);
+    } else if (job.stage === 'review') {
+      const n = job.round;
+      mkdirSync(join(dir, `round-${n}`), { recursive: true });
+      job.reviews = Object.fromEntries(REVIEWERS.map((r) => [REVIEW_FILE[r], 'pending']));
+      saveJob(job, `round ${n}: ${REVIEWERS.length} reviewers started`);
+      await Promise.all(REVIEWERS.map(async (role) => {
+        const key = REVIEW_FILE[role];
+        await runAgent(cfg, job, role, [`Review round: ${n}`, `Write: ${fwd(join(dir, `round-${n}`, `${key}.md`))}`], `${role}-r${n}`);
+        const v = firstLine(read(join(dir, `round-${n}`, `${key}.md`))).replace(/^VERDICT:\s*/, '');
+        job.reviews[key] = ['PASS', 'CHANGES'].includes(v) ? v : 'missing';
+        saveJob(job, `round ${n}: ${key} ${job.reviews[key]}`);
+      }));
+      const vals = Object.values(job.reviews);
+      const summary = Object.entries(job.reviews).map(([k, v]) => `${k} ${v}`).join(', ');
+      if (vals.includes('missing')) return needsHuman(job, `a reviewer wrote no verdict (round ${n}: ${summary})`);
+      if (vals.every((v) => v === 'PASS')) { job.stage = 'gate'; saveJob(job, `round ${n}: ${summary} → gate`); continue; }
+      if (job.resumes < maxResumes(job)) { job.resumes++; job.stage = 'build'; saveJob(job, `round ${n}: ${summary} → builder`); continue; }
+      writeFileSync(join(dir, 'decision.md'), `ESCALATE\nCONFIDENCE: - [rounds-used-up]\n\n## Why\nReview rounds used up with CHANGES still open (round ${n}: ${summary}).\n`);
+      return needsHuman(job, `review rounds used up (${summary})`);
+    } else if (job.stage === 'gate') {
+      saveJob(job, `gate (${roleSpec(cfg, 'gate').provider})`);
+      await runAgent(cfg, job, 'gate', [`Final round: ${job.round}`, `Write: ${fwd(join(dir, 'decision.md'))}`], 'gate');
+      const lines = read(join(dir, 'decision.md')).split(/\r?\n/);
+      const verdict = (lines[0] || '').trim();
+      const conf = (lines[1] || '').match(/CONFIDENCE:\s*(\d+)/);
+      job.confidence = conf ? Number(conf[1]) : null;
+      if (verdict === 'APPROVE') return merge(job);
+      if (verdict === 'ESCALATE') return needsHuman(job, `gate escalated (confidence ${job.confidence ?? '?'}), see decision.md`);
+      return needsHuman(job, 'gate wrote no valid decision.md (see logs/gate.log)');
+    } else {
+      return console.log(`${job.id} is ${job.stage}; nothing to run.`);
+    }
+  }
+}
+
+function merge(job) {
+  const lock = join(jobsDir, '.merge.lock');
+  try { mkdirSync(lock); } catch { return needsHuman(job, 'approved, but another merge is running; approve again in a moment'); }
+  try {
+    const branch = git(['branch', '--show-current']);
+    const dirty = git(['status', '--porcelain', '--', '.', ':!factory/']);
+    if (branch !== job.base || dirty) return needsHuman(job, `approved, but the main checkout is ${branch !== job.base ? `on ${branch}` : 'dirty'}; clean it, then approve`);
+    const r = tryGit(['merge', '--no-ff', job.branch, '-m', `factory: ${job.request.slice(0, 60)}`]);
+    if (!r.ok) { tryGit(['merge', '--abort']); return needsHuman(job, `merge failed: ${r.out.split('\n')[0]}`); }
+    tryGit(['worktree', 'remove', '--force', job.worktree]);
+    tryGit(['branch', '-d', job.branch]);
+    job.stage = 'merged'; job.why = null;
+    saveJob(job, `merged into ${job.base} (not pushed)`);
+  } finally { rmSync(lock, { recursive: true, force: true }); }
+}
+
+// ---------- commands ----------
+function createJob(request) {
+  requireReady();
+  const cfg = config();
+  mkdirSync(jobsDir, { recursive: true });
+  const slug = request.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').slice(0, 4).join('-') || 'job';
+  let n = Math.max(0, ...readdirSync(jobsDir).map((d) => parseInt(d, 10)).filter(Number.isFinite)) + 1;
+  let id;
+  for (;; n++) {
+    id = `${String(n).padStart(3, '0')}-${slug}`;
+    try { mkdirSync(jobDir(id)); break; } catch { /* another job took it */ }
+  }
+  const blueprints = existsSync(join(factoryDir, 'blueprints')) ? readdirSync(join(factoryDir, 'blueprints')).map((f) => f.replace(/\.md$/, '')) : [];
+  const named = (request.match(/blueprint:\s*([\w-]+)/i) || [])[1];
+  const blueprint = blueprints.includes(named) ? named : null;
+  writeFileSync(join(jobDir(id), 'request.md'), `${request}\n${blueprint ? `\nBlueprint: ${blueprint}\n` : ''}`);
+  const name = basename(repo);
+  const job = {
+    id, request, blueprint, base: baseBranch(cfg), branch: `factory/${id}`,
+    worktree: fwd(resolve(repo, '..', `${name}-jobs`, id)), profile: cfg.profile || 'fast',
+    stage: 'setup', round: 0, resumes: 0, reviews: {}, confidence: null,
+    roles: Object.fromEntries(Object.keys(cfg.roles).map((r) => [r, roleSpec(cfg, r).provider])), log: [],
+  };
+  saveJob(job, 'created');
+  return id;
+}
+
+function detach(id) {
+  const logPath = join(jobDir(id), 'logs', 'runner.log');
+  mkdirSync(dirname(logPath), { recursive: true });
+  const out = openSync(logPath, 'a');
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '__drive', id], {
+    cwd: repo, detached: true, stdio: ['ignore', out, out], windowsHide: true, env: agentEnv(),
+  });
+  child.unref();
+  console.log(`${id} started in the background (pid ${child.pid}).\n` +
+    `  progress: node factory/run.mjs status   (or the dashboard, node factory/dashboard/server.mjs)\n` +
+    `  log:      factory/jobs/${id}/logs/runner.log`);
+}
+
+function claimNext() {
+  const p = join(factoryDir, 'backlog.md');
+  const lines = read(p).split(/\r?\n/);
+  const i = lines.findIndex((l) => /^- \[ \] /.test(l));
+  if (i < 0) die('No open "- [ ]" items in factory/backlog.md.');
+  const item = lines[i].replace(/^- \[ \] /, '').trim();
+  const id = createJob(item);
+  lines[i] = `- [x] ${item} → ${id}`;
+  writeFileSync(p, lines.join('\n'));
+  return id;
+}
+
+function status() {
+  if (!existsSync(jobsDir)) return console.log('No jobs yet.');
+  const ids = readdirSync(jobsDir).filter((d) => existsSync(join(jobsDir, d, 'job.json'))).sort();
+  if (!ids.length) return console.log('No jobs yet.');
+  for (const id of ids) {
+    const j = loadJob(id);
+    const age = Math.round((Date.now() - Date.parse(j.updated)) / 60000);
+    let alive = false;
+    if (j.pid) { try { process.kill(j.pid, 0); alive = true; } catch { alive = false; } }
+    const live = !['merged', 'needs-human'].includes(j.stage);
+    const flag = live && !alive ? '  STOPPED (resume it)' : live && age > 20 ? '  quiet for a while' : '';
+    const rev = Object.entries(j.reviews || {}).map(([k, v]) => `${k} ${v}`).join(', ');
+    console.log(`${id}  ${j.stage}  round ${j.round}${rev ? `  [${rev}]` : ''}${j.confidence != null ? `  conf ${j.confidence}` : ''}  ${age}m ago${flag}`);
+    if (j.stage === 'needs-human' && j.why) console.log(`    → ${j.why}`);
+  }
+}
+
+function doctor() {
+  const cfg = config();
+  const used = [...new Set(Object.values(cfg.roles).map((r) => r.provider))];
+  let ok = true;
+  const check = (label, fn) => { try { const r = fn(); console.log(`ok    ${label}${r ? `: ${r}` : ''}`); } catch (e) { ok = false; console.log(`FAIL  ${label}: ${String(e.message).split('\n')[0]}`); } };
+  const run = (cmd) => execFileSync(cmd, { shell: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: agentEnv() }).trim();
+  check('git repo', () => git(['rev-parse', '--show-toplevel']));
+  check('FACTORY.md filled in', () => { if (/^STATUS:\s*TEMPLATE/m.test(read(join(factoryDir, 'FACTORY.md')))) throw new Error('still the template: run factory-intake'); });
+  check('base branch', () => baseBranch(cfg));
+  for (const p of used) {
+    const cmd = cfg.providers[p]?.command || p;
+    check(`${p} installed`, () => run(`${cmd} --version`));
+    if (p === 'claude') check('claude signed in', () => { const s = JSON.parse(run(`${cmd} auth status`)); if (!s.loggedIn) throw new Error('run: claude auth login'); return s.authMethod; });
+    if (p === 'codex') check('codex signed in', () => { const s = run(`${cmd} login status`); if (!/logged in/i.test(s)) throw new Error('run: codex login'); return s; });
+  }
+  for (const [role, r] of Object.entries(cfg.roles)) console.log(`      ${role.padEnd(12)} ${roleSpec(cfg, role).provider} ${roleSpec(cfg, role).model || '(default model)'}`);
+  console.log(ok ? '\nReady.' : '\nFix the FAIL lines first.');
+}
+
+function use(provider, roles) {
+  const cfg = config();
+  if (!cfg.providers[provider]) die(`Unknown provider ${provider}. Known: ${Object.keys(cfg.providers).join(', ')}`);
+  const targets = roles.length ? roles : Object.keys(cfg.roles);
+  for (const r of targets) { if (!cfg.roles[r]) die(`Unknown role ${r}.`); cfg.roles[r].provider = provider; }
+  saveConfig(cfg);
+  console.log(`${targets.join(', ')} → ${provider}`);
+}
+
+const HELP = `Factory runner (model-agnostic: each role runs on Claude Code or Codex, see factory/factory.config.json)
+
+  node factory/run.mjs start "<feature>"     new job in the background
+  node factory/run.mjs next                  take the next "- [ ]" line in factory/backlog.md, in the background
+  node factory/run.mjs run "<feature>"       new job in this terminal (foreground)
+  node factory/run.mjs status                one line per job
+  node factory/run.mjs resume <id>           continue a stopped job from its stage
+  node factory/run.mjs approve <id>          merge a job a human has checked (never pushes)
+  node factory/run.mjs rework <id> "<note>"  send it back to the builder with your note
+  node factory/run.mjs profile fast|full     1 fix round, or 2
+  node factory/run.mjs use claude|codex [role ...]   switch roles (all if none) to a provider
+  node factory/run.mjs doctor                check CLIs, sign-in and FACTORY.md
+Add --fg to start/next/resume/rework to stay in the foreground.`;
+
+const [cmd, ...rest] = process.argv.slice(2);
+const fg = rest.includes('--fg');
+const args = rest.filter((a) => a !== '--fg');
+const go = (id) => (fg ? drive(id) : detach(id));
+
+switch (cmd) {
+  case '__drive': await drive(args[0]); break;
+  case 'start': if (!args.length) die('usage: start "<feature>"'); go(createJob(args.join(' '))); break;
+  case 'run': if (!args.length) die('usage: run "<feature>"'); await drive(createJob(args.join(' '))); break;
+  case 'next': go(claimNext()); break;
+  case 'status': status(); break;
+  case 'resume': {
+    const id = resolveJobId(args[0]); const job = loadJob(id);
+    if (['merged', 'needs-human'].includes(job.stage)) die(`${id} is ${job.stage}; use approve or rework.`);
+    saveJob(job, 'resumed'); go(id); break;
+  }
+  case 'approve': {
+    const id = resolveJobId(args[0]); const job = loadJob(id);
+    if (job.stage !== 'needs-human') die(`${id} is ${job.stage}, not needs-human.`);
+    saveJob(job, 'approved by a human'); merge(job); break;
+  }
+  case 'rework': {
+    const id = resolveJobId(args[0]); const note = args.slice(1).join(' ');
+    if (!note) die('usage: rework <id> "<what to change>"');
+    const job = loadJob(id);
+    if (job.stage !== 'needs-human') die(`${id} is ${job.stage}, not needs-human.`);
+    const k = readdirSync(jobDir(id)).filter((f) => /^rework-\d+\.md$/.test(f)).length + 1;
+    writeFileSync(join(jobDir(id), `rework-${k}.md`), `${note}\n`);
+    Object.assign(job, { rework: `rework-${k}.md`, resumes: 0, stage: 'build', why: null });
+    saveJob(job, `rework ${k}`); go(id); break;
+  }
+  case 'profile': {
+    if (!['fast', 'full'].includes(args[0])) die('usage: profile fast|full');
+    const cfg = config(); cfg.profile = args[0]; saveConfig(cfg); console.log(`profile: ${args[0]}`); break;
+  }
+  case 'use': use(args[0], args.slice(1)); break;
+  case 'doctor': doctor(); break;
+  default: console.log(HELP);
+}

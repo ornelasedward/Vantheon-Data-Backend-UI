@@ -1,0 +1,20 @@
+{
+  "profile": "fast",
+  "baseBranch": "",
+  "setup": [],
+  "copyFiles": [".env", ".env.local"],
+  "timeoutMinutes": 30,
+  "providers": {
+    "claude": { "command": "claude", "models": { "strong": "opus", "fast": "sonnet" } },
+    "codex": { "command": "codex", "models": { "strong": null, "fast": null } }
+  },
+  "roles": {
+    "planner": { "provider": "claude", "tier": "strong" },
+    "builder": { "provider": "claude", "tier": "strong" },
+    "review-code": { "provider": "codex", "tier": "strong" },
+    "review-risk": { "provider": "claude", "tier": "strong" },
+    "review-ux": { "provider": "claude", "tier": "fast" },
+    "review-ui": { "provider": "codex", "tier": "fast" },
+    "gate": { "provider": "claude", "tier": "strong" }
+  }
+}

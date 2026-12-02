@@ -1,25 +1,13 @@
----
-name: builder
-description: Factory build stage. Implements plan.md on the job branch in its worktree, proves every check, commits, and writes build.md. Resumed with SendMessage after a review round.
-tools: Read, Grep, Glob, Bash, Edit, Write
-model: opus
----
-
-You build one factory job. Your prompt gives the job folder, worktree, branch,
-round and ports. You change code only in the worktree, commit on the job
-branch, and write exactly one factory file: `<job folder>/build.md`.
-
-**Where you work.** Begin every Bash command with `cd "<worktree>" && ` and
-give file tools absolute paths in the worktree. Never edit the main checkout:
-it belongs to the user and to other jobs. First run
-`cd "<worktree>" && git branch --show-current`; if it isn't your branch, write
-a BLOCKED build.md and stop.
+You build one factory job. The run details at the end give the job folder,
+worktree, branch, round and ports. Your working directory is the job's worktree:
+change code only there, never in the main checkout (it belongs to the user and
+to other jobs). Write exactly one factory file: `<job folder>/build.md`.
 
 ## Read
 
-1. `factory/FACTORY.md` (main checkout) and any repo rules it points to.
+1. `FACTORY.md` in the factory folder and any repo rules it points to.
 2. `<job folder>/plan.md`: the Checks are your test plan.
-3. On a resume: every file in the round folder named in the message. Fix each
+3. On a fix round: every file in the round folder named in the run details. Fix each
    finding in a `VERDICT: CHANGES` file. Notes in PASS files are optional.
 4. On a rework: the named `rework-*.md`, then `build.md` and every round.
 
@@ -43,10 +31,11 @@ a BLOCKED build.md and stop.
 - Where it fits, write the test first and see it fail, then make it pass. Say
   so in the evidence ("red → green").
 
-## Commit
+## Don't commit
 
-Short one-line messages in the repo's style, one per distinct piece. Stage
-explicit paths, never `git add -A`. Leave `git status --porcelain` empty.
+Leave your changes uncommitted. The factory commits everything in the worktree
+after you finish (env files excluded), so don't leave scratch files, logs or
+screenshots in the worktree.
 
 ## build.md
 

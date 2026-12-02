@@ -1,6 +1,6 @@
 ---
 name: factory-intake
-description: Map an unfamiliar repo in about 15 minutes and write factory/FACTORY.md so the factory can build in it. Use for /factory-intake, when FACTORY.md is missing or says STATUS: TEMPLATE, or when the user says the factory doesn't know how to build, test or run this repo.
+description: Map an unfamiliar repo in about 15 minutes and write factory/FACTORY.md so the factory can build in it. Use for /factory-intake or $factory-intake, when FACTORY.md is missing or says STATUS: TEMPLATE, or when the user says the factory doesn't know how to build, test or run this repo.
 ---
 
 # Factory intake
@@ -11,7 +11,8 @@ minutes. Speed matters: run the lookups in parallel.
 
 ## 1. Look (in parallel)
 
-Start up to three `Explore` agents in one message, each with a narrow brief:
+If you can start subagents, start three in one message, each with one of these
+narrow briefs. If you can't, work through the three yourself, quickly:
 
 1. **Apps and commands.** Find every app or package: `package.json` (and its
    scripts), `pnpm-workspace.yaml`/`turbo.json`/`nx.json`, `pubspec.yaml`
@@ -45,7 +46,6 @@ every step.
 
 ```markdown
 STATUS: READY
-Profile: fast
 Base branch: <main|master|...>
 
 ## Product in one paragraph
@@ -75,15 +75,29 @@ Secrets, services or devices the factory cannot reach (so agents mock or skip, a
 If a repo-level `AGENTS.md` or `CLAUDE.md` exists, don't duplicate it: link to
 it from FACTORY.md and only add what it lacks.
 
-## 4. Seed the backlog
+## 4. Fill in the runner config
+
+Edit three keys in `factory/factory.config.json` (leave the rest):
+
+- `baseBranch`: the branch jobs start from and merge into.
+- `setup`: shell commands, in order, that make a fresh worktree ready to build
+  and test (for example `["pnpm install --frozen-lockfile"]`). The runner runs
+  them in every new worktree before the planner starts. Keep it to what a
+  build and the tests need.
+- `copyFiles`: untracked files the app needs that a worktree won't have
+  (`.env.local` and the like). They are copied, never committed.
+
+Then run `node factory/run.mjs doctor` and fix anything it marks FAIL.
+
+## 5. Seed the backlog
 
 Read `factory/blueprints/` and the map. Add 3-6 `- [ ]` lines to
 `factory/backlog.md`: small, demoable features that fit this repo, each naming
 its blueprint if one fits, e.g.
 `- [ ] Answer "how is NVDA doing today?" with a quote card (blueprint: market-question-tool)`.
 
-## 5. Report
+## 6. Report
 
 Tell the user, in under 10 lines: the apps found, the commands that passed and
 failed, the risk zones, and the proposed backlog. Ask them to correct anything
-before the first `/factory` run. Commit nothing.
+before the first factory job. Commit nothing.
