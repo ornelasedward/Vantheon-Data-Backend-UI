@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -250,6 +251,89 @@ describe('GET /api/watchlists/default', () => {
     const list = Watchlist.parse(res.json());
     expect(list.items.map((i) => i.symbol)).toEqual(['NVDA', 'AAPL', 'TSLA', 'MSFT', 'AMZN']);
     expect(list.items.every((i) => i.quote !== null)).toBe(true);
+  });
+});
+
+describe('compression and ETags', () => {
+  const VIEW_1Y = '/api/symbols/NVDA?range=1Y';
+  const ETAG_ROUTES = [
+    ['/api/symbols/NVDA?range=1M', 'public, s-maxage=5, stale-while-revalidate=30'],
+    ['/api/symbols/NVDA/bars?range=1W', 'public, s-maxage=300, stale-while-revalidate=3600'],
+    ['/api/watchlists/default', 'private, no-store'],
+  ] as const;
+
+  it('gzip: 1Y view is compressed and decodes to the uncompressed body', async () => {
+    const a = await app();
+    const plain = await a.inject(VIEW_1Y);
+    const gz = await a.inject({ url: VIEW_1Y, headers: { 'accept-encoding': 'gzip' } });
+    expect(gz.statusCode).toBe(200);
+    expect(gz.headers['content-encoding']).toBe('gzip');
+    expect(gz.headers.vary).toMatch(/accept-encoding/i);
+    expect(gz.rawPayload.length).toBeLessThan(plain.rawPayload.length / 2);
+    expect(JSON.parse(gunzipSync(gz.rawPayload).toString())).toEqual(plain.json());
+  });
+  it('br: 1Y view is brotli-compressed, preferred over gzip', async () => {
+    const a = await app();
+    const plain = await a.inject(VIEW_1Y);
+    const br = await a.inject({ url: VIEW_1Y, headers: { 'accept-encoding': 'gzip, br' } });
+    expect(br.headers['content-encoding']).toBe('br');
+    expect(JSON.parse(brotliDecompressSync(br.rawPayload).toString())).toEqual(plain.json());
+  });
+  it('no compression without Accept-Encoding or under 1 KB', async () => {
+    const a = await app();
+    expect((await a.inject(VIEW_1Y)).headers['content-encoding']).toBeUndefined();
+    const health = await a.inject({ url: '/health', headers: { 'accept-encoding': 'gzip' } });
+    expect(health.headers['content-encoding']).toBeUndefined();
+    expect(health.json()).toEqual({ status: 'ok' });
+  });
+  it.each(ETAG_ROUTES)('ETag 304 on %s, Cache-Control unchanged', async (url, cacheControl) => {
+    const a = await app();
+    const first = await a.inject(url);
+    expect(first.statusCode).toBe(200);
+    const etag = first.headers.etag as string;
+    expect(etag).toMatch(/^W\/".+"$/);
+    expect(first.headers['cache-control']).toBe(cacheControl);
+
+    const hit = await a.inject({ url, headers: { 'if-none-match': etag } });
+    expect(hit.statusCode).toBe(304);
+    expect(hit.rawPayload.length).toBe(0);
+    expect(hit.headers.etag).toBe(etag);
+    expect(hit.headers['cache-control']).toBe(cacheControl);
+    expect(hit.headers['content-encoding']).toBeUndefined();
+
+    // Same tag whatever the encoding: the hash is of the JSON, not the bytes on the wire.
+    const gz = await a.inject({ url, headers: { 'accept-encoding': 'gzip' } });
+    expect(gz.headers.etag).toBe(etag);
+    expect(gz.headers['cache-control']).toBe(cacheControl);
+    const gzHit = await a.inject({ url, headers: { 'accept-encoding': 'gzip', 'if-none-match': etag } });
+    expect(gzHit.statusCode).toBe(304);
+    expect(gzHit.rawPayload.length).toBe(0);
+    expect(gzHit.headers['cache-control']).toBe(cacheControl);
+
+    const miss = await a.inject({ url, headers: { 'if-none-match': 'W/"other"' } });
+    expect(miss.statusCode).toBe(200);
+    expect(miss.json()).toEqual(first.json());
+  });
+  it('/health keeps no-store and has no ETag', async () => {
+    const res = await (await app()).inject({ url: '/health', headers: { 'accept-encoding': 'gzip' } });
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers.etag).toBeUndefined();
+  });
+  it('errors keep { code, message } and get no ETag', async () => {
+    const a = await app();
+    for (const [url, status, code] of [
+      ['/api/symbols/ZZZZ', 404, 'SYMBOL_NOT_FOUND'],
+      ['/api/symbols/NVDA?range=5Y', 400, 'INVALID_RANGE'],
+    ] as const) {
+      const res = await a.inject({ url, headers: { 'accept-encoding': 'gzip' } });
+      expect(res.statusCode).toBe(status);
+      expect(res.headers.etag).toBeUndefined();
+      expect(res.headers['content-encoding']).toBeUndefined();
+      expectErrorBody(res.json(), code);
+    }
+    const star = await a.inject({ url: '/api/symbols/ZZZZ', headers: { 'if-none-match': '*' } });
+    expect(star.statusCode).toBe(404);
+    expectErrorBody(star.json(), 'SYMBOL_NOT_FOUND');
   });
 });
 
