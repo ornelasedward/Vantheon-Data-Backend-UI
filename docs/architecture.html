@@ -104,6 +104,23 @@ h3.sub{font-family:"Source Serif 4",Georgia,serif;font-weight:600;font-size:21px
 .tight{margin:0;padding-left:1.15em;font-size:14.5px}
 .tight li{margin:5px 0}
 .wide{max-width:95ch}
+.hero{font-size:clamp(30px,4vw,46px);max-width:24ch}
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(12em,1fr));gap:0;border-top:3px solid var(--ink);margin-top:22px}
+.big div{padding:12px 16px 14px 0;border-bottom:1px solid var(--rule)}
+.big b{display:block;font-family:"Source Serif 4",Georgia,serif;font-size:clamp(28px,3.2vw,38px);line-height:1.05;white-space:nowrap}
+.big b em{font-style:normal;color:var(--red)}
+.big span{display:block;font-size:14px;margin-top:5px;color:var(--muted)}
+.vs{display:grid;grid-template-columns:minmax(0,1fr) 40px minmax(0,1fr);gap:0;align-items:stretch;margin-top:26px}
+.vs .col{background:var(--panel);border-radius:12px;padding:16px}
+.vs .col.new{border:1.5px dashed var(--slate)}
+.vs .mid{display:grid;place-items:center;color:var(--line);font-size:26px}
+.lim{margin:12px 0 0;padding-left:1.1em;font-size:14px;color:var(--muted)}
+.lim li{margin:4px 0}
+.lim.good li::marker{color:var(--slate)}
+.lim.bad li::marker{color:var(--red)}
+.tbl td:nth-child(2){color:var(--muted)}
+.tbl td:nth-child(3){font-weight:600}
+@media(max-width:800px){.vs{grid-template-columns:minmax(0,1fr)}.vs .mid{transform:rotate(90deg);padding:4px 0}}
 @media(max-width:1000px){.flow{flex-direction:column}.arr{flex:0 0 auto;flex-direction:row;gap:8px;padding:5px 0 5px 14px;justify-content:flex-start}.arr span{max-width:none}.arr i{transform:rotate(90deg)}}
 @media(max-width:600px){.parts{font-size:14px}.parts thead{display:none}.parts tr{display:grid;padding:10px 0;border-bottom:1px solid var(--rule)}.parts td{border:0;padding:2px 0}.parts td::before{content:attr(data-l)": ";font-weight:600;color:var(--muted)}.parts td:first-child::before{content:none}}
 @media print{.scroll{overflow:visible}.board{min-width:0}.pipe{min-width:0}.flow{flex-wrap:nowrap}.band{padding-block:14px}.card,.pc,.stage,.cmp .col,.cachebox,tr{break-inside:avoid}h2,h3{break-after:avoid}}
@@ -111,19 +128,66 @@ h3.sub{font-family:"Source Serif 4",Georgia,serif;font-weight:600;font-size:21px
 </head>
 <body>
 <header class="band wrap">
-  <span class="tab">Market Chat · end to end</span>
-  <h1>How Market Chat works, end to end</h1>
-  <p class="lede">The whole system first, then what happens step by step when you ask about a stock. Each step follows one action left to right: from you, through the API, to where the data comes from, and back to your screen.</p>
-  <div class="key">
-    <span><i class="sw u"></i>You and the web app</span>
-    <span><i class="sw"></i>Inside the API (one Node process)</span>
-    <span><i class="sw e"></i>Alpaca or the database</span>
+  <span class="tab">Market Chat · architecture</span>
+  <h1 class="hero">Proposed scalability improvements: from one server to about 1M users</h1>
+  <p class="lede">Today Market Chat runs on one Node server with Alpaca's free plan. The proposed design keeps the same shape and makes it scale: every ticker stays live, updates go out in small batches, and gateways can be added as users grow. The aim is about 1M concurrent users with 5,000+ tickers live at once.</p>
+  <div class="big">
+    <div><b>30 → <em>5,000+</em></b><span>Tickers live at the same time</span></div>
+    <div><b><em>~1M</em></b><span>Concurrent users the design is sized for (today: one server)</span></div>
+    <div><b>400K → <em>20K</em></b><span>Frames a second at 5,000 users, by batching</span></div>
+    <div><b>Wait → <em>Instant</em></b><span>First paint on a weak 3G connection</span></div>
   </div>
+  <p class="fine"><span class="notbuilt" style="margin:0 6px 0 0">Proposal, not built</span>Figures are estimates from published benchmarks, assuming 20-ticker watchlists; a load test against a recorded market open settles them. Live-ticker counts depend on Vantheon's Alpaca plan.</p>
 </header>
 
+<section class="band wrap" style="padding-top:0" aria-label="Old design versus new design">
+  <h2>Old design versus new design</h2>
+  <div class="vs">
+    <div class="col">
+      <h3 class="ch">Today (built)</h3>
+      <div class="sbox you">Browsers<span>REST, plus one WebSocket per tab</span></div><div class="dn">↓</div>
+      <div class="sbox api">One Node API process<span>Routes, services, live fan-out and the cache, all in one process</span></div><div class="dn">↓</div>
+      <div class="row2"><div class="sbox ext">Alpaca, free plan<span>One stream connection, 30 live tickers, IEX only</span></div><div class="sbox ext">SQLite<span>Chats, watchlist, past prices</span></div></div>
+      <ul class="lim bad">
+        <li>At most 30 tickers live; the rest refresh every 15 s</li>
+        <li>One message per ticker update to each viewer</li>
+        <li>A slow client's messages pile up in memory</li>
+        <li>One process: no second server can share the work</li>
+      </ul>
+    </div>
+    <div class="mid" aria-hidden="true">→</div>
+    <div class="col new">
+      <h3 class="ch">Proposed</h3>
+      <div class="sbox you">Browsers, apps, agents<span>Cached prices painted first, then live; quiet reconnect</span></div><div class="dn">↓</div>
+      <div class="sbox plan">Gateways, 1 to ~40<span>One batched frame per user every 250 ms, sequence numbers, slow-client protection</span></div><div class="dn">↓ only at scale: Redis or NATS, sharded by ticker</div>
+      <div class="sbox plan">Ticker plant and latest-value cache<span>Every ticker kept warm; stats from every trade, then conflated</span></div><div class="dn">↓</div>
+      <div class="row2"><div class="sbox ext">Alpaca, Vantheon's plan<span>All tickers, connections per plan plus a standby</span></div><div class="sbox ext">SQLite, later Postgres<span>History and chats</span></div></div>
+      <ul class="lim good">
+        <li>5,000 users: one Node process plus a failover copy</li>
+        <li>~1M users: about 40 gateways, same code, more nodes</li>
+        <li>Slow clients get only the newest price, at a lower rate</li>
+        <li>Weak connections: small frames and offline-first paint</li>
+      </ul>
+    </div>
+  </div>
+
+  <table class="parts ept tbl" style="margin-top:24px"><thead><tr><th>What</th><th>Today</th><th>Proposed</th></tr></thead><tbody>
+    <tr><td>Live tickers</td><td data-l="Today">30 (free plan limit)</td><td data-l="Proposed">All US tickers kept warm (depends on the plan)</td></tr>
+    <tr><td>Users</td><td data-l="Today">One process, not load-tested</td><td data-l="Proposed">5,000 on one process; ~1M on ~40 gateways</td></tr>
+    <tr><td>Updates to each user</td><td data-l="Today">One message per ticker change</td><td data-l="Proposed">One batched frame every 250 ms</td></tr>
+    <tr><td>Reconnects</td><td data-l="Today">Re-read REST</td><td data-l="Proposed">Sequence numbers, snapshot from the cache, jittered retry</td></tr>
+    <tr><td>Weak 3G users</td><td data-l="Today">Wait for the network</td><td data-l="Proposed">Paint cached prices with their time, then go live</td></tr>
+    <tr><td>Servers</td><td data-l="Today">1 Node process</td><td data-l="Proposed">1 + failover at 5,000 users; ~40 gateways + Redis/NATS at 1M</td></tr>
+  </tbody></table>
+</section>
+
+<section class="band wrap" style="padding-top:0;padding-bottom:0">
+  <h2>Today's architecture</h2>
+  <p class="lede" style="margin:0">What is built and running now. The web app only renders; one Node API owns the data, the keys, the cache and the live feed.</p>
+</section>
+
 <section class="band wrap" style="padding-top:0" aria-label="System map">
-  <h2>The whole system</h2>
-  <p class="lede" style="margin:0 0 16px">Every part that exists today and how they connect. The steps below walk through it in the order you use it.</p>
+  
   <div class="scroll">
     <div class="board" id="board">
       <svg id="wires" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--line)"/></marker></defs><g id="paths"></g></svg>
@@ -151,218 +215,13 @@ h3.sub{font-family:"Source Serif 4",Georgia,serif;font-weight:600;font-size:21px
   </div>
 </section>
 
-<section class="band wrap" style="padding-top:0">
-  <div class="cachebox">
-    <h3>How the cache is used</h3>
-    <div class="cachegrid">
-      <div><b>Read</b>Only through REST. A browser asks <code>GET /api/symbols/NVDA</code>; the service looks in the cache and answers from it, or fetches from Alpaca first.</div>
-      <div><b>Written</b>Two ways: a REST miss saves what Alpaca returned, and each live trade updates the saved price (write-through).</div>
-      <div><b>Not the WebSocket</b>The hub never reads the cache. The live service sends each trade to browsers and writes it into the cache at the same moment, so REST and live always agree.</div>
-    </div>
-  </div>
-</section>
-
-<section class="band wrap" style="padding-top:0" aria-label="Endpoints">
-  <h2>The 7 endpoints</h2>
-  <p class="lede" style="margin:0 0 14px">Six REST endpoints that answer when asked, and one WebSocket that stays open. Every REST answer is compressed, and errors come back as { code, message }.</p>
-  <table class="parts ept"><thead><tr><th>Endpoint</th><th>What it does</th><th>Used by</th><th>Data from</th><th>Limits</th></tr></thead><tbody id="eps"></tbody></table>
-</section>
-
-<section class="band wrap" style="padding-top:0;padding-bottom:0">
-  <h2>Step by step</h2>
-  <p class="lede" style="margin:0">Six moments, in the order you meet them.</p>
-</section>
-
-<section class="band wrap" style="padding-top:0" id="stages" aria-label="User journey"></section>
-
-<section class="band wrap" style="padding-top:0">
-  <h2>The parts, plainly</h2>
-  <p class="lede" style="margin:0 0 14px">Everything on the API side is a module inside one Node process; there are no separate workers. Only two kinds of connection stay open.</p>
-  <table class="parts"><thead><tr><th>Part</th><th>What it is</th><th>Runs in</th><th>Stays connected?</th></tr></thead><tbody id="parts"></tbody></table>
-</section>
-
-<section class="band wrap" style="padding-top:0">
-  <h2>Changed today</h2>
-  <div class="newlist" id="news"></div>
-</section>
-
-<section class="band wrap" style="padding-top:0" aria-label="How it would scale">
-  <h2>How it would scale <span class="notbuilt">Proposal, not built</span></h2>
-  <p class="lede" style="margin:0 0 6px">Vantheon asked three things: how it serves 5,000 users asking for 5,000 tickers at once, how it reaches 1M+, and how it stays fast for rural users on 3G. The short answer: the shape stays the same (take each trade in once, keep the latest value of every ticker, fan out through gateways), four additions carry 5,000 users on one Node process, and 1M users adds more of the same nodes. The hard limit is the data license, not the servers.</p>
-  <p class="fine">Everything in this section is a plan. The system above is what runs today: free Alpaca plan, one stream connection, one Node process.</p>
-
-  <h3 class="sub">The proposed pipeline</h3>
-  <div class="scroll"><div class="pipe">
-    <div class="pc k-ext"><b>Alpaca feeds</b><p>One firehose connection per feed. Spare connections the plan allows (Broker API plans list 5 or 10) go to a hot standby and to keeping trades and bars apart from quotes. Split tickers across connections only if a load test at the open shows one can't keep up.</p></div>
-    <div class="pa">→</div>
-    <div class="pc k-plan"><b>Ticker plant</b><p>Computes day volume, change, session high and low, and candles from every raw trade first. Only then conflates what it sends.</p></div>
-    <div class="pa">→</div>
-    <div class="pc k-plan"><b>Latest-value cache</b><p>Every ticker subscribed and kept warm, so nobody waits for a first subscribe. Serves snapshots on connect and reconnect.</p></div>
-    <div class="pa">→</div>
-    <div class="pc k-plan dashed2"><b>Bus (1M only)</b><p>Redis or NATS, sharded by ticker. Each gateway subscribes only to tickers its clients watch. Not needed until a second gateway.</p></div>
-    <div class="pa">→</div>
-    <div class="pc k-plan"><b>Gateways</b><p>One batched frame per client every 250 ms with all changed tickers, sequence numbers, slow-client protection, and a lower rate off screen.</p></div>
-    <div class="pa">→</div>
-    <div class="pc k-you"><b>Clients</b><p>App shell from a service worker, last prices from IndexedDB painted first with their time, then the live snapshot. Quiet reconnect with jitter.</p></div>
-  </div></div>
-
-  <h3 class="sub">What changes and why</h3>
-  <table class="parts ept"><thead><tr><th>Change</th><th>What it means</th><th>Why</th></tr></thead><tbody>
-    <tr><td>Connections per plan</td><td data-l="Means">Use what Vantheon's Alpaca plan allows. Many plans allow 1 connection per endpoint; a second returns 406. Broker API plans list 5 or 10 with unlimited symbols. Our servers still fan out, because 10 connections is far from 5,000 users.</td><td data-l="Why">Alpaca streaming and market-data docs (updated 2026-11-24)</td></tr>
-    <tr><td>Always on</td><td data-l="Means">Subscribe the whole ticker list so every ticker is already warm. Fallback if full-market quotes are too heavy: trades and minute bars for all tickers, quotes only while someone watches, as today.</td><td data-l="Why">No first-subscribe wait; "*" for quotes and trades still to confirm</td></tr>
-    <tr><td>Derive, then conflate</td><td data-l="Means">Volume, change, high, low and candles come from every raw trade. Conflated data is only for display: about 4 a second on screen, 1 a second or less off screen or in a background tab.</td><td data-l="Why">Conflated feeds are "non trade-safe" (LSEG); IBKR ~250 ms, LSEG 3/s, Solace 200 ms</td></tr>
-    <tr><td>Per-client batching</td><td data-l="Means">Each connection keeps a set of changed tickers and sends one compact frame every 250 ms. At 5,000 users watching about 20 tickers, that is about 20,000 frames a second instead of 400,000.</td><td data-l="Why">The biggest single lever; Zerodha Kite packs 8 bytes per instrument for a last price</td></tr>
-    <tr><td>Sequence numbers and snapshots</td><td data-l="Means">Every ticker update carries a sequence number. On a gap or reconnect the client reloads its watchlist snapshot from the latest-value cache instead of replaying. Reconnects back off with jitter.</td><td data-l="Why">Coinbase sequences every message; Slack and Figma hit reconnect storms after deploys</td></tr>
-    <tr><td>Slow-client protection</td><td data-l="Means">Per-client state holds only the newest value per ticker. A backed-up socket is skipped for a flush, then slowed, and disconnected only as a last resort. Today's hub has no such protection: a slow client's messages simply pile up in memory.</td><td data-l="Why">Solace eliding and Lightstreamer resampling</td></tr>
-    <tr><td>Client-side caching</td><td data-l="Means">Service worker for the app shell; IndexedDB or memory for last prices, charts and the watchlist. Paint cached prices with an "as of" time, then overwrite with the live snapshot. Keep past daily bars for a day; don't refetch tickers already open.</td><td data-l="Why">Cache-then-network (Offline Cookbook); Twitter Lite on 3G</td></tr>
-  </tbody></table>
-
-  <h3 class="sub">Sizing</h3>
-  <div class="cmp">
-    <div class="col">
-      <h3 class="ch">5,000 users</h3>
-      <ul class="tight">
-        <li>Inbound is capped by the market, not the audience: at most 5,000 tickers × 4 a second = 20,000 updates a second.</li>
-        <li>Outbound, batched: about 20,000 frames a second.</li>
-        <li>One Node process (Fastify + ws) on 2 to 4 vCPU in US-East, plus a failover copy.</li>
-        <li>No Kafka, no Redis, no time-series database yet. SQLite stays for history.</li>
-        <li>Prove it with a load test: 5,000 clients × 20 tickers × 4 a second, against a recorded market open.</li>
-      </ul>
-    </div>
-    <div class="col">
-      <h3 class="ch">1M users</h3>
-      <ul class="tight">
-        <li>About 4M frames a second, so about 40 eight-vCPU gateways (Centrifugo measured about 12,500 messages per CPU per second).</li>
-        <li>Redis or NATS between the ticker plant and the gateways, sharded by ticker (Slack's channel-server model).</li>
-        <li>Kafka only as a durable raw-tick log for history and analytics, never for fan-out.</li>
-        <li>A time-series database once history queries outgrow SQLite or Postgres.</li>
-        <li>Scale on outbound frames per second, not connections; drain gateways slowly on deploys.</li>
-      </ul>
-    </div>
-  </div>
-  <p class="fine">Frame counts, CPU counts and node counts are arithmetic from published figures, assuming 20-ticker watchlists. They are estimates until the load test runs.</p>
-
-  <h3 class="sub">Fast on weak, rural connections (3G)</h3>
-  <div class="cmp">
-    <div class="col">
-      <h3 class="ch">What helps</h3>
-      <ul class="tight">
-        <li>Tiny batched binary frames: about 8 kbps for 20 tickers at 4 a second (estimate).</li>
-        <li>A per-client rate the server adjusts from measured heartbeat round trips and lag.</li>
-        <li>Offline-first paint from the client cache, with the price's time shown.</li>
-        <li>Quiet automatic reconnect with jitter, then a snapshot.</li>
-      </ul>
-    </div>
-    <div class="col">
-      <h3 class="ch">What doesn't</h3>
-      <ul class="tight">
-        <li>Edge servers save about 10 ms of distance but don't fix a weak last-mile signal. Optional, mainly for users outside the US.</li>
-        <li>HTTP/3 for the WebSocket: no major browser ships WebSockets over HTTP/3 (RFC 9220).</li>
-        <li>navigator.connection: Safari and Firefox don't support it.</li>
-      </ul>
-    </div>
-  </div>
-
-  <h3 class="sub">Data licensing: the real gate <span class="notbuilt">Not legal advice</span></h3>
-  <ul class="tight wide">
-    <li>Alpaca's Trading API data is for the account holder's personal and noncommercial use, and its 2020 customer agreement forbids redistributing market data without written consent. Fanning that feed out to many users needs a display or redistribution right.</li>
-    <li>Broker API standard plans are real-time IEX or 15-minute-delayed SIP. Real-time SIP is a special subscription.</li>
-    <li>SIP display fees are about $1 per non-professional user per month per tape, across 3 tapes. A new CT Plan fee schedule with tiers and caps takes effect on April 1, 2027.</li>
-    <li>Alternatives: IEX (no exchange user fees, about 4.3% of US volume), Cboe One ($0.25 per user plus $5,000 distribution, or a $50,000 enterprise fee), Massive Business ($2,499 flat, derived price), or 15-minute-delayed data.</li>
-    <li>Licensed real-time quotes should not be cached on a public CDN. Cache them only behind sign-in.</li>
-  </ul>
-
-  <h3 class="sub">Questions for Vantheon</h3>
-  <ol class="tight wide">
-    <li>Which Alpaca package and tier is it (Broker API Standard, StandardPlus, custom, or a Trading API account)?</li>
-    <li>How many stream connections per endpoint does it allow, and do the IEX and SIP endpoints count separately?</li>
-    <li>Does "*" (every symbol) work for trades and quotes, not only bars?</li>
-    <li>Which feed: real-time IEX, real-time SIP, or 15-minute delayed?</li>
-    <li>Does it include display rights for Market Chat's users, and must they be Alpaca customers?</li>
-    <li>Who reports and pays exchange fees, and how are professional and non-professional users handled?</li>
-    <li>What is the budget range?</li>
-  </ol>
-  <p class="fine">Sources: Alpaca market-data docs, LSEG, IBKR, Solace, Lightstreamer, Coinbase, Zerodha Kite, Slack, Centrifugo, web.dev, caniuse, consolidatedtape.com and Cboe, compiled in Edward's research report "Real time market data scaling". Fee figures are published list rates and exclude distributor and access fees.</p>
-</section>
-
-<footer class="band wrap foot">Reflects <code>main</code> at 7150ce4 (jobs 013 to 017 merged and pushed), 2 Dec 2026. Detail: <code>docs/ARCHITECTURE.md</code>, <code>docs/DATA-AUDIT.md</code>.</footer>
-
+<footer class="band wrap foot">
+  <p style="margin:0 0 6px"><b>Before launch:</b> streaming Alpaca data to many users needs a display or redistribution right; Alpaca's account data is licensed for personal use. Questions for Vantheon: which Alpaca package and tier, how many stream connections it allows, which feed (IEX, SIP or delayed), and whether it includes display rights for Market Chat's users. Not legal advice.</p>
+  <p style="margin:0">Today's system reflects the repo's <code>main</code>. Detail: <code>docs/ARCHITECTURE.md</code>, <code>docs/DATA-AUDIT.md</code>.</p>
+</footer>
 <script>
 {
-const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const S=[
- ['You ask about a stock','Type "how is NVDA doing?" in the chat.',[
-  ['you','Chat','Sends your message to the API.'],'REST',
-  ['api','Chat route and service','Checks the message, then works out the stock: NVDA, $NVDA or "nvidia".'],'',
-  ['api','Cache','Recent price and chart in memory? Fresh: use it. Just expired: use it and refresh behind.','Refresh behind'],'missing',
-  ['ext','Alpaca REST','Latest price and today’s bars; several stocks share one call.','One call for many stocks'],'',
-  ['ext','SQLite','Past daily prices (only missing days come from Alpaca). Saves your message and the reply.'],'',
-  ['you','Reply with a card','Price, change, chart, stats and a summary. Every number shows its source and time.','Honest when Alpaca is down']]],
- ['The card goes live','Nothing: the card subscribes on its own.',[
-  ['you','Card','Uses the page’s one WebSocket to the API, shared by every card on it.'],'subscribe NVDA',
-  ['api','/hubs/market','The API’s WebSocket endpoint: one open connection per browser tab.'],'',
-  ['api','Live service','Adds you to NVDA’s watchers. The first watcher of a stock starts its live feed.'],'',
-  ['api','Alpaca stream','The API’s one connection to Alpaca. Opens in market hours while anyone watches.'],'subscribe',
-  ['ext','Alpaca IEX feed','Starts sending NVDA trades and minute bars, from the IEX exchange only.']]],
- ['The price moves','Someone in the market buys NVDA on the IEX exchange. (A market trade the app watches; the app itself does not trade.)',[
-  ['ext','Alpaca IEX feed','Sends the trade: price, size and time.'],'',
-  ['api','Alpaca stream','Receives it on its one connection.'],'',
-  ['api','Live service','Updates today’s price and the forming 5-minute bar; at most 4 updates a second.'],'write-through',
-  ['api','Cache','The saved NVDA price changes too, so a REST read right after shows the same number.'],'push',
-  ['api','/hubs/market','Sends the update down every tab watching NVDA.'],'',
-  ['you','Your screen','Price, change and the live dot move.']]],
- ['You open the full view','Tap the card.',[
-  ['you','Symbol screen','Slides up over the chat.'],'REST',
-  ['api','REST routes','Ask for NVDA’s view and your watchlist. Each visitor gets 120 requests a minute.','Compressed, with ETags'],'',
-  ['api','Cache','Answers from memory if still fresh; otherwise one shared Alpaca call.'],'',
-  ['ext','SQLite','The watchlist’s stocks; their prices come from the cache.'],'',
-  ['you','Full view','Big live price, chart, stats, summary and watchlist. The same WebSocket keeps it live.']]],
- ['You change the chart range','Tap 1M, 3M, YTD or 1Y.',[
-  ['you','Range tab','Asks for that range’s bars.'],'REST',
-  ['api','REST route','Same per-visitor limit.'],'',
-  ['ext','SQLite','A year of past days, filled once from Alpaca, then read from disk.','Filled once, any order'],'',
-  ['api','Cache','Today’s forming bar, from the latest price, goes on the end.'],'',
-  ['you','Chart','Redrawn for the new range.']]],
- ['You leave, or the connection drops','Close the card, switch away or lose signal.',[
-  ['you','Browser','Unsubscribes. If the connection dropped, it reconnects after a short wait.'],'',
-  ['api','Live service','Removes you. The last watcher of a stock stops its feed; with nobody watching, the Alpaca connection closes after 10 s.'],'after reconnect',
-  ['api','REST routes','The browser re-reads the view, so the screen is right again.'],'',
-  ['you','Your screen','Live again, or marked reconnecting or stale.']]]
-];
-const card=([k,n,t,nw])=>`<div class="card k-${k}"><b>${esc(n)}</b><p>${esc(t)}</p>${nw?`<span class="new">New: ${esc(nw)}</span>`:''}</div>`;
-const arrow=l=>`<div class="arr" aria-hidden="true">${l?`<span>${esc(l)}</span>`:''}<i>→</i></div>`;
-document.getElementById('stages').innerHTML=S.map(([t,a,ch])=>`<div class="stage"><div><h3 class="st">${esc(t)}</h3><p class="act">${esc(a)}</p></div><div class="flow">${ch.map(x=>typeof x==='string'?arrow(x):card(x)).join('')}</div></div>`).join('');
-const P=[
- ['you','Web app','Next.js pages: chat, cards, symbol screen','Your browser','One WebSocket per tab'],
- ['api','REST routes','HTTP endpoints such as /api/symbols/NVDA and /api/chat','API process','No: request, then answer'],
- ['api','Services','Modules with the logic: build views, answer chat, history, watchlist','API process','No'],
- ['api','Cache','An object in memory holding recent answers','API process','No; emptied on restart'],
- ['api','Alpaca client','Module that makes every HTTP call to Alpaca, batched and budgeted','API process','No'],
- ['api','Alpaca stream','Module holding a WebSocket client to Alpaca','API process','Yes: one, in market hours while anyone watches'],
- ['api','Live service','Module tracking who watches what and fanning updates out','API process','No'],
- ['api','/hubs/market','WebSocket endpoint browsers connect to','API process','Yes: one per browser tab'],
- ['ext','SQLite','Database file: past daily prices, chats, watchlist','API’s disk','No'],
- ['ext','Alpaca REST and IEX feed','Alpaca’s data services (IEX exchange on the free plan)','Alpaca','Only through the stream above']
-];
-const col={you:'var(--ink)',api:'var(--slate)',ext:'var(--extb)'};
-document.getElementById('parts').innerHTML=P.map(([k,n,w,r,c])=>`<tr><td><i class="dot" style="background:${col[k]}"></i>${esc(n)}</td><td data-l="What">${esc(w)}</td><td data-l="Runs in">${esc(r)}</td><td data-l="Connected">${esc(c)}</td></tr>`).join('');
-document.getElementById('news').innerHTML=[
- ['One call for many stocks','Stocks asked for together share one Alpaca call; a watchlist refresh went from 5 calls to 1.'],
- ['Refresh behind','A value that just expired answers at once while a fresh one loads.'],
- ['Compressed, with ETags','Responses are gzipped; repeat reads get a short "not modified".'],
- ['Safer batches','One bad stock no longer fails its batch, and stalled responses time out.'],
- ['Honest when Alpaca is down','Chat says it couldn’t load a stock instead of showing sample prices; old chats always reload.']
-].map(([t,d])=>`<div><b>${esc(t)}</b>${esc(d)}</div>`).join('');
-const EP=[
- ['GET /health','Answers { status: ok } so you can check the API is running.','Monitoring, you','Nothing','None'],
- ['GET /api/symbols/:symbol?range=','A stock\u2019s full view: live price, today\u2019s change, chart bars for the range, key stats, the summary, previous close. Every number has a source and time.','Symbol screen, chat cards on refresh','Cache, then Alpaca REST if missing; past days from SQLite','120 a minute per visitor; ETag'],
- ['GET /api/symbols/:symbol/bars?range=','Only the chart bars for one range (1D, 1W, 1M, 3M, YTD, 1Y).','The range tabs on a chart','Cache (1D, 1W); SQLite for past days','Same 120-a-minute bucket; ETag'],
- ['POST /api/chat','Takes your message, finds the stock, writes the reply and card, and saves both. Returns the conversation id.','The chat box','Chat service: stock list, symbols view (cache), saves to SQLite','Message 1 to 2,000 characters'],
- ['GET /api/conversations/:id','Reloads a saved chat with every message and card as it was shown.','The chat page when you come back','SQLite','Valid id only; never cached'],
- ['GET /api/watchlists/default','The watchlist: each stock with its price, today\u2019s change and a small sparkline.','The watchlist beside the symbol screen','SQLite for the list; cache for each price','Its own 120-a-minute bucket; ETag'],
- ['WS /hubs/market','The live connection, one per browser tab. Send subscribe or unsubscribe per stock; receive price, forming-bar and status pushes.','Every card and symbol screen while open','Live service (each trade from the Alpaca stream)','Web app\u2019s origin only; 10 stocks per connection']
-];
-document.getElementById('eps').innerHTML=EP.map(([e,w,u,d,l])=>`<tr><td><code>${esc(e)}</code></td><td data-l="Does">${esc(w)}</td><td data-l="Used by">${esc(u)}</td><td data-l="Data from">${esc(d)}</td><td data-l="Limits">${esc(l)}</td></tr>`).join('');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const board=document.getElementById('board');
 const g=document.getElementById('paths');
 const bx=id=>{const b=board.getBoundingClientRect(),r=document.getElementById(id).getBoundingClientRect();return{l:r.left-b.left,r:r.right-b.left,t:r.top-b.top,b:r.bottom-b.top,cx:(r.left+r.right)/2-b.left,cy:(r.top+r.bottom)/2-b.top}};

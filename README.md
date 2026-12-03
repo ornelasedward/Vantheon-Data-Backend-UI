@@ -9,9 +9,9 @@ baseline, range tabs from LIVE to 1Y, and a watchlist.
 
 [![How Market Chat works, end to end](docs/architecture.png)](docs/architecture.html)
 
-The full page is [docs/architecture.html](docs/architecture.html): the system map above, how the cache is
-used, every endpoint, a step-by-step walk through one request and one live trade, and how it would scale.
-GitHub shows HTML files as source, so download the file and open it in a browser to see it. The written
+The full page is [docs/architecture.html](docs/architecture.html). It opens with the proposed scalability
+improvements (today's design beside the proposed one, sized for about 1M users with 5,000+ tickers live
+at once; a proposal, not built), followed by the system map above. GitHub shows HTML files as source, so download the file and open it in a browser to see it. The written
 version with the trade-offs is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the measured cost of every
 data path is [docs/DATA-AUDIT.md](docs/DATA-AUDIT.md).
 
